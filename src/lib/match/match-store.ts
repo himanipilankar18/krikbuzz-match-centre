@@ -1,0 +1,259 @@
+import { create } from "zustand";
+import { matchTransport } from "./mock-transport";
+import type {
+  AskAnswer,
+  BallEvent,
+  Batter,
+  Bowler,
+  ChatMessage,
+  ConnectionState,
+  LeaderboardRow,
+  MatchEvent,
+  PredictionBucket,
+  Scoreboard,
+} from "./types";
+
+export type MatchTab = "live" | "scorecard" | "predict" | "chat" | "ask";
+
+export interface PredictionState {
+  open: boolean;
+  targetOver: number;
+  closesAt: number;
+  selected: PredictionBucket | null;
+  counts: number[];
+}
+
+export interface MatchStore {
+  scoreboard: Scoreboard;
+  batters: Batter[];
+  bowler: Bowler;
+  battingCard: Batter[];
+  bowlingCard: Bowler[];
+  feed: BallEvent[];
+  leaderboard: LeaderboardRow[];
+  chat: ChatMessage[];
+  prediction: PredictionState;
+  lockedPrediction: { over: number; bucket: PredictionBucket } | null;
+  lastPredictionResult: { over: number; bucket: PredictionBucket | null; points: number; actualRuns: number } | null;
+  overBallKinds: BallEvent[];
+  overSummary: { over: number; runs: number; wickets: number } | null;
+  connection: ConnectionState;
+  missedBalls: number;
+  activeTab: MatchTab;
+  loginOpen: boolean;
+  demoSignedIn: boolean;
+  unreadChat: number;
+  loading: boolean;
+  offline: boolean;
+  rateLimitUntil: number | null;
+  blockedNotice: boolean;
+  moment: { kind: string; text: string; id: number } | null;
+  latestInnings: { result: string; highlights: string[] } | null;
+  lastSeq: number;
+  started: boolean;
+  error: string | null;
+  start: () => void;
+  setActiveTab: (tab: MatchTab) => void;
+  openLogin: () => void;
+  closeLogin: () => void;
+  signInDemo: () => void;
+  choosePrediction: (bucket: PredictionBucket) => Promise<void>;
+  sendChat: (text: string) => Promise<"sent" | "rate_limited" | "blocked" | "login_required">;
+  ask: (question: string) => Promise<AskAnswer>;
+  simulateDisconnect: () => void;
+  setOffline: (value: boolean) => void;
+  retry: () => void;
+  markChatRead: () => void;
+  clearMoment: (id: number) => void;
+}
+
+const snapshot = matchTransport.getSnapshot();
+const initialChats: ChatMessage[] = [
+  { id: "hello-1", name: "Riya Nair", initials: "RN", tone: 1, text: "This one’s going right down to the wire!", at: Date.now() - 76000, mine: false },
+  { id: "hello-2", name: "Ayaan Shah", initials: "AS", tone: 2, text: "That run rate is climbing fast 👀", at: Date.now() - 39000, mine: false },
+];
+let unsubscribe: (() => void) | null = null;
+let pendingEvents = new Map<number, MatchEvent>();
+let momentId = 0;
+
+function applyEvent(state: MatchStore, event: MatchEvent): Partial<MatchStore> {
+  switch (event.type) {
+    case "ball": {
+      const feed = [...state.feed.filter((item) => item.seq !== event.seq), event].slice(-30);
+      let moment: MatchStore["moment"] = state.moment;
+      if (event.kind === "four") moment = { kind: "four", text: "FOUR · Nice one!", id: ++momentId };
+      if (event.kind === "six") moment = { kind: "six", text: "Chakka! SIX", id: ++momentId };
+      if (event.wicket) moment = { kind: "wicket", text: `Wicket! ${event.batter} gone for ${state.batters.find((batter) => batter.name === event.batter)?.runs ?? 0}`, id: ++momentId };
+      if (event.kind === "wide" || event.kind === "no-ball") moment = { kind: "extra", text: "+1 EXTRA", id: ++momentId };
+      const overBallKinds = event.ballInOver === 1 ? [event] : [...state.overBallKinds, event].slice(-6);
+      return {
+        scoreboard: event.scoreboard, feed,
+        ...(event.batterStats ? { batters: event.batterStats } : {}),
+        ...(event.bowlerStats ? { bowler: event.bowlerStats } : {}),
+        ...(event.scorecardBatters ? { battingCard: event.scorecardBatters } : {}),
+        ...(event.scorecardBowlers ? { bowlingCard: event.scorecardBowlers } : {}),
+        overBallKinds, moment,
+      };
+    }
+    case "commentary": {
+      return {
+        feed: state.feed.map((ball) => ball.seq === event.ballSeq ? { ...ball, commentary: event.text, source: event.source } : ball),
+      };
+    }
+    case "over_end":
+      return { overSummary: { over: event.over, runs: event.runs, wickets: event.wickets } };
+    case "innings_end":
+      return { latestInnings: { result: event.result, highlights: event.highlights }, scoreboard: event.scoreboard };
+    case "prediction_open":
+      return {
+        prediction: {
+          open: true,
+          targetOver: event.over,
+          closesAt: event.closesAt,
+          selected: null,
+          counts: event.counts ? [...event.counts] : state.prediction.counts,
+        },
+      };
+    case "prediction_locked": {
+      const bucket = state.prediction.targetOver === event.over ? state.prediction.selected : null;
+      return {
+        prediction: { ...state.prediction, open: false, ...(bucket ? { selected: bucket } : {}) },
+        lockedPrediction: bucket ? { over: event.over, bucket } : state.lockedPrediction,
+      };
+    }
+    case "prediction_counts":
+      return { prediction: { ...state.prediction, counts: [...event.counts] } };
+    case "prediction_result": {
+      const bucket = state.lockedPrediction?.over === event.over ? state.lockedPrediction.bucket : null;
+      return {
+        lastPredictionResult: { over: event.over, bucket, points: bucket ? event.points : 0, actualRuns: event.actualRuns },
+        lockedPrediction: null,
+      };
+    }
+    case "leaderboard":
+      return { leaderboard: event.rows.map((row) => ({ ...row })) };
+    case "chat":
+      return {
+        chat: [...state.chat, event.message].slice(-60),
+        unreadChat: event.message.mine || state.activeTab === "chat" ? state.unreadChat : state.unreadChat + 1,
+      };
+    case "sim_status":
+      return { connection: event.state, missedBalls: event.missedBalls ?? 0 };
+    case "match_reset":
+      return {
+        scoreboard: event.scoreboard,
+        batters: [],
+        battingCard: [],
+        bowlingCard: [],
+        bowler: { name: "Kabir Khan", overs: 0, legalBalls: 0, maidens: 0, runs: 0, wickets: 0 },
+        feed: [],
+        overBallKinds: [],
+        overSummary: null,
+        latestInnings: null,
+        lastPredictionResult: null,
+      };
+  }
+}
+
+export const useMatchStore = create<MatchStore>((set, get) => {
+  const initial: MatchStore = {
+    scoreboard: snapshot.scoreboard,
+    batters: snapshot.batters,
+    bowler: snapshot.bowler,
+    battingCard: snapshot.battingCard,
+    bowlingCard: snapshot.bowlingCard,
+    feed: snapshot.history,
+    leaderboard: [],
+    chat: initialChats,
+    prediction: { open: true, targetOver: 16, closesAt: Date.now() + 9000, selected: null, counts: [16, 28, 25, 18, 13] },
+    lockedPrediction: null,
+    lastPredictionResult: null,
+    overBallKinds: snapshot.history,
+    overSummary: { over: 14, runs: 12, wickets: 1 },
+    connection: "live",
+    missedBalls: 0,
+    activeTab: "live",
+    loginOpen: false,
+    demoSignedIn: false,
+    unreadChat: 2,
+    loading: true,
+    offline: false,
+    rateLimitUntil: null,
+    blockedNotice: false,
+    moment: null,
+    latestInnings: null,
+    lastSeq: snapshot.seq,
+    started: false,
+    error: null,
+    start: () => {
+      if (get().started) return;
+      set({ started: true, loading: true, error: null });
+      const onEvents = (incoming: MatchEvent | MatchEvent[]) => {
+        for (const event of Array.isArray(incoming) ? incoming : [incoming]) pendingEvents.set(event.seq, event);
+        const ready: MatchEvent[] = [];
+        let nextSeq = get().lastSeq + 1;
+        while (pendingEvents.has(nextSeq)) {
+          const event = pendingEvents.get(nextSeq);
+          pendingEvents.delete(nextSeq);
+          if (event) ready.push(event);
+          nextSeq += 1;
+        }
+        if (ready.length === 0) return;
+        set((state) => {
+          let updated: MatchStore = state;
+          for (const event of ready) updated = { ...updated, ...applyEvent(updated, event), lastSeq: event.seq };
+          return updated;
+        });
+      };
+      unsubscribe = matchTransport.onEvent(onEvents);
+      void matchTransport.connect(get().lastSeq).catch(() => set({ error: "The match feed paused. Try again." }));
+      window.setTimeout(() => set({ loading: false }), 600);
+    },
+    setActiveTab: (tab) => {
+      set({ activeTab: tab, ...(tab === "chat" ? { unreadChat: 0 } : {}) });
+    },
+    openLogin: () => set({ loginOpen: true }),
+    closeLogin: () => set({ loginOpen: false }),
+    signInDemo: () => set({ demoSignedIn: true, loginOpen: false }),
+    choosePrediction: async (bucket) => {
+      if (!get().demoSignedIn) {
+        set({ loginOpen: true });
+        return;
+      }
+      if (!get().prediction.open) return;
+      const accepted = await matchTransport.sendPrediction(bucket);
+      if (accepted) set((state) => ({ prediction: { ...state.prediction, selected: bucket } }));
+    },
+    sendChat: async (text) => {
+      if (!get().demoSignedIn) {
+        set({ loginOpen: true });
+        return "login_required";
+      }
+      const result = await matchTransport.sendChat(text);
+      if (result === "blocked") set({ blockedNotice: true });
+      if (result === "rate_limited") set({ rateLimitUntil: matchTransport.getChatRateLimitUntil() });
+      if (result === "sent") set({ blockedNotice: false, rateLimitUntil: null });
+      return result;
+    },
+    ask: (question) => matchTransport.ask(question),
+    simulateDisconnect: () => matchTransport.simulateDisconnect(),
+    setOffline: (offline) => set({ offline }),
+    retry: () => {
+      set({ error: null });
+      void matchTransport.connect(get().lastSeq).catch(() => set({ error: "The match feed paused. Try again." }));
+    },
+    markChatRead: () => set({ unreadChat: 0 }),
+    clearMoment: (id) => { if (get().moment?.id === id) set({ moment: null }); },
+  };
+  return initial;
+});
+
+export function stopMatchEvents(): void {
+  unsubscribe?.();
+  unsubscribe = null;
+  pendingEvents = new Map<number, MatchEvent>();
+}
+
+export async function askMatch(question: string): Promise<AskAnswer> {
+  return matchTransport.ask(question);
+}
