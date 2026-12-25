@@ -1,23 +1,238 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import {
+  Activity,
+  ArrowUpRight,
+  Check,
+  CircleHelp,
+  ClipboardList,
+  Flame,
+  LockKeyhole,
+  MessageCircle,
+  Radio,
+  Sparkles,
+  Target,
+  X,
+} from "lucide-react";
+import { ChatScreen } from "@/components/krikbuzz/ChatScreen";
+import { LiveScreen } from "@/components/krikbuzz/LiveScreen";
+import { PredictScreen } from "@/components/krikbuzz/PredictScreen";
+import { ScorecardScreen } from "@/components/krikbuzz/ScorecardScreen";
+import { ActionButton, Pill } from "@/components/krikbuzz/ui";
+import { formatOvers } from "@/lib/match/scoring";
+import { strings } from "@/lib/match/strings";
+import { useMatchStore } from "@/lib/match/match-store";
+import type { MatchTab } from "@/lib/match/match-store";
 
-// The home route ships no og:image, so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
+const AskScreen = lazy(() => import("@/components/krikbuzz/AskScreen").then((module) => ({ default: module.AskScreen })));
+const Particles = lazy(() => import("@/components/krikbuzz/Particles").then((module) => ({ default: module.Particles })));
+
 export const Route = createFileRoute("/")({
   component: Index,
+  head: () => ({
+    meta: [
+      { title: "Krikbuzz Live · Live cricket, made for fans" },
+      { name: "description", content: "Your pocket-sized cricket match centre: live score, ball-by-ball updates, predictions, and chat." },
+      { property: "og:title", content: "Krikbuzz Live · Live cricket, made for fans" },
+      { property: "og:description", content: "Your pocket-sized cricket match centre: live score, ball-by-ball updates, predictions, and chat." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
+const tabs: { id: MatchTab; label: string; icon: typeof Radio }[] = [
+  { id: "live", label: "Live", icon: Radio },
+  { id: "scorecard", label: "Scorecard", icon: ClipboardList },
+  { id: "predict", label: "Predict", icon: Target },
+  { id: "chat", label: "Chat", icon: MessageCircle },
+  { id: "ask", label: "Ask", icon: CircleHelp },
+];
+
 function Index() {
+  const start = useMatchStore((state) => state.start);
+  const setOffline = useMatchStore((state) => state.setOffline);
+  const setActiveTab = useMatchStore((state) => state.setActiveTab);
+  const activeTab = useMatchStore((state) => state.activeTab);
+  const scoreboard = useMatchStore((state) => state.scoreboard);
+  const predictionOpen = useMatchStore((state) => state.prediction.open);
+  const unreadChat = useMatchStore((state) => state.unreadChat);
+  const connection = useMatchStore((state) => state.connection);
+  const missedBalls = useMatchStore((state) => state.missedBalls);
+  const error = useMatchStore((state) => state.error);
+  const retry = useMatchStore((state) => state.retry);
+  const loginOpen = useMatchStore((state) => state.loginOpen);
+  const demoSignedIn = useMatchStore((state) => state.demoSignedIn);
+  const openLogin = useMatchStore((state) => state.openLogin);
+  const closeLogin = useMatchStore((state) => state.closeLogin);
+  const signInDemo = useMatchStore((state) => state.signInDemo);
+  const moment = useMatchStore((state) => state.moment);
+  const clearMoment = useMatchStore((state) => state.clearMoment);
+  const [offline, setOfflineState] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+  const [scoreAnnouncement, setScoreAnnouncement] = useState("");
+  const announcementTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    start();
+    const updateOffline = () => {
+      const isOffline = !navigator.onLine;
+      setOfflineState(isOffline);
+      setOffline(isOffline);
+    };
+    const updateScroll = () => setScrolled(window.scrollY > 24);
+    updateOffline();
+    updateScroll();
+    window.addEventListener("online", updateOffline);
+    window.addEventListener("offline", updateOffline);
+    window.addEventListener("scroll", updateScroll, { passive: true });
+    return () => {
+      window.removeEventListener("online", updateOffline);
+      window.removeEventListener("offline", updateOffline);
+      window.removeEventListener("scroll", updateScroll);
+    };
+  }, [setOffline, start]);
+
+  useEffect(() => {
+    if (announcementTimer.current !== null) window.clearTimeout(announcementTimer.current);
+    setScoreAnnouncement(`${scoreboard.battingTeam.name}: ${scoreboard.runs} for ${scoreboard.wickets}, ${formatOvers(scoreboard.legalBalls)} overs`);
+    announcementTimer.current = window.setTimeout(() => setScoreAnnouncement(""), 2200);
+    return () => {
+      if (announcementTimer.current !== null) window.clearTimeout(announcementTimer.current);
+    };
+  }, [scoreboard]);
+
+  useEffect(() => {
+    if (!moment) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!reduceMotion && (moment.kind === "four" || moment.kind === "six" || moment.kind === "wicket") && "vibrate" in navigator) {
+      navigator.vibrate(moment.kind === "wicket" ? [65, 75, 65] : 45);
+    }
+    const timer = window.setTimeout(() => clearMoment(moment.id), 2400);
+    return () => window.clearTimeout(timer);
+  }, [clearMoment, moment]);
+
+  useEffect(() => {
+    if (!loginOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeLogin();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [closeLogin, loginOpen]);
+
+  const connectionLabel = connection === "reconnecting"
+    ? strings.reconnecting
+    : connection === "catching-up"
+      ? strings.catchingUp(missedBalls)
+      : strings.live;
+
+  const selectedScreen = () => {
+    if (activeTab === "scorecard") return <ScorecardScreen onRetry={retry} />;
+    if (activeTab === "predict") return <PredictScreen />;
+    if (activeTab === "chat") return <ChatScreen />;
+    if (activeTab === "ask") return <Suspense fallback={<div className="screen-loading">Opening match buddy…</div>}><AskScreen /></Suspense>;
+    return <LiveScreen onPredict={() => setActiveTab("predict")} onRetry={retry} />;
+  };
+
+  const submitLogin = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    signInDemo();
+  };
+
   return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
+    <div className="app-shell">
+      <a className="skip-link" href="#match-content">Skip to match content</a>
+      <header className={`topbar ${scrolled ? "topbar-compact" : ""}`}>
+        <div className="topbar-inner">
+          <Link className="brand-lockup" to="/" aria-label="Krikbuzz Live home">
+            <span className="brand-icon"><Activity size={19} strokeWidth={2.5} /></span>
+            <span className="brand-copy"><strong>KRIKBUZZ<span>LIVE</span></strong><small>THE MATCH, IN YOUR POCKET</small></span>
+          </Link>
+          <div className="mini-match" aria-label={`Current score ${scoreboard.battingTeam.short} ${scoreboard.runs} for ${scoreboard.wickets} after ${formatOvers(scoreboard.legalBalls)} overs`}>
+            <span className="mini-team">{scoreboard.battingTeam.short}</span>
+            <strong className="mini-score tabular-nums">{scoreboard.runs}<i>/</i>{scoreboard.wickets}</strong>
+            <span className="mini-overs tabular-nums">{formatOvers(scoreboard.legalBalls)} ov</span>
+            <span className="mini-divider" />
+            <Pill tone={connection === "live" ? "live" : "amber"} className="connection-pill">
+              {connection === "live" && <span className="live-dot" />}{connectionLabel}
+            </Pill>
+          </div>
+          <nav className="desktop-topnav" aria-label="Main navigation">
+            <button type="button" className={activeTab === "live" ? "topnav-active" : ""} onClick={() => setActiveTab("live")}>Live centre</button>
+            <button type="button" className={activeTab === "scorecard" ? "topnav-active" : ""} onClick={() => setActiveTab("scorecard")}>Scorecard</button>
+          </nav>
+          <div className="topbar-actions">
+            <Link className="status-link" to="/status"><span className="status-link-dot" />Status <ArrowUpRight size={13} /></Link>
+            <button className={`fan-button ${demoSignedIn ? "fan-button-signed" : ""}`} type="button" onClick={openLogin}>
+              {demoSignedIn ? <><span className="fan-avatar">YO</span><span>Fan</span></> : <><LockKeyhole size={14} /><span>Sign in</span></>}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {offline && <div className="offline-banner" role="status"><span className="offline-symbol">!</span>{strings.offline}</div>}
+      {error && <div className="global-error" role="alert"><span>{error}</span><ActionButton variant="secondary" onClick={retry}>Try again</ActionButton></div>}
+
+      <main id="match-content" className="app-main">
+        <div className="match-intro">
+          <div><p className="eyebrow"><span className="intro-live-dot" />THE LIVE MATCH CENTRE</p><h1>{scoreboard.fixture}</h1><p>Stay for every ball. Make every call.</p></div>
+          <div className="intro-side"><Pill tone="neutral">{scoreboard.innings === 1 ? "1ST INNINGS" : "2ND INNINGS"}</Pill><span>MM <i>vs</i> DD</span></div>
+        </div>
+
+        <section className="mobile-view" aria-label={`${tabs.find((tab) => tab.id === activeTab)?.label ?? "Live"} match screen`}>
+          {selectedScreen()}
+        </section>
+
+        <section className="desktop-layout" aria-label="Live match overview">
+          <div className="desktop-column desktop-primary">
+            {activeTab === "scorecard" ? <ScorecardScreen onRetry={retry} /> : <LiveScreen onPredict={() => setActiveTab("predict")} onRetry={retry} />}
+          </div>
+          <div className="desktop-column desktop-secondary"><PredictScreen /></div>
+          <div className="desktop-column desktop-tertiary">
+            <ChatScreen compact />
+            <Suspense fallback={<div className="screen-loading">Opening match buddy…</div>}><AskScreen compact /></Suspense>
+          </div>
+        </section>
+      </main>
+
+      <nav className="mobile-tabs" aria-label="Match screens" role="tablist">
+        {tabs.map(({ id, label, icon: Icon }) => (
+          <button key={id} type="button" role="tab" aria-selected={activeTab === id} aria-label={label} className={activeTab === id ? "mobile-tab mobile-tab-active" : "mobile-tab"} onClick={() => setActiveTab(id)}>
+            <span className="tab-icon-wrap"><Icon size={20} strokeWidth={activeTab === id ? 2.4 : 1.8} />
+              {id === "predict" && predictionOpen && <span className="tab-dot tab-dot-predict" aria-label="Prediction open" />}
+              {id === "chat" && unreadChat > 0 && <span className="tab-dot tab-dot-chat" aria-label={`${unreadChat} unread chat messages`} />}
+            </span><span>{label}</span>
+          </button>
+        ))}
+      </nav>
+
+      <div className="visually-hidden" aria-live="polite" aria-atomic="true">{scoreAnnouncement}</div>
+      <div className="visually-hidden" aria-live="assertive" aria-atomic="true">{moment?.kind === "wicket" ? moment.text : ""}</div>
+      {moment && <div className={`moment-toast moment-${moment.kind}`} role="status"><span className="moment-mark">{moment.kind === "wicket" ? "W" : moment.kind === "six" ? "6" : moment.kind === "four" ? "4" : "+1"}</span><span><b>{moment.text}</b><small>{moment.kind === "wicket" ? "THE CROWD GOES QUIET" : moment.kind === "six" ? "OUT OF THE PARK" : moment.kind === "four" ? "RACES TO THE ROPE" : "EXTRA DELIVERY"}</small></span></div>}
+      {moment?.kind === "six" && <Suspense fallback={null}><Particles active /></Suspense>}
+      {moment?.kind === "wicket" && <div className="wicket-edge-glow" aria-hidden="true" />}
+
+      {loginOpen && <div className="sheet-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeLogin(); }}>
+        <section className="login-sheet" role="dialog" aria-modal="true" aria-labelledby="login-title">
+          <button className="sheet-close" type="button" onClick={closeLogin} aria-label="Close sign in"><X size={18} /></button>
+          <div className="sheet-grab" aria-hidden="true" />
+          <div className="login-mark"><Flame size={19} /></div>
+          <p className="eyebrow">JOIN THE FAN STAND</p>
+          <h2 id="login-title">Your match. Your call.</h2>
+          <p className="login-copy">Sign in to lock predictions and send a cheer. Browsing stays open to everyone.</p>
+          <form className="login-form" onSubmit={submitLogin}>
+            <label htmlFor="fan-email">Email</label>
+            <input id="fan-email" name="email" type="email" placeholder="you@example.com" autoComplete="email" required />
+            <label htmlFor="fan-password">Password</label>
+            <input id="fan-password" name="password" type="password" placeholder="At least 6 characters" autoComplete="current-password" minLength={6} required />
+            <ActionButton type="submit" className="login-submit">Sign in <ArrowUpRight size={15} /></ActionButton>
+          </form>
+          <div className="login-separator"><span />or<span /></div>
+          <button className="demo-fan-button" type="button" onClick={signInDemo}><Sparkles size={16} />Try as demo fan</button>
+          <p className="mock-login-note"><Check size={12} />Demo only. Your sign-in stays on this device.</p>
+        </section>
+      </div>}
     </div>
   );
 }
