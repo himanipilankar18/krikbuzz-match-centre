@@ -240,6 +240,7 @@ function buildMatchContext(match) {
       wickets: b.wickets,
     })),
     fallOfWickets: match.fallOfWickets ?? [],
+    overSummaries: match.overSummaries ?? [],
     recentBalls: match.balls.slice(-12).map((b) => ({
       seq: b.seq,
       overBall: `${b.over}.${b.ballInOver}`,
@@ -411,3 +412,81 @@ export async function generateInningsHighlights(match, scoreboard, result) {
   }
   return fallback;
 }
+
+let cachedCatchup = { seq: -1, fixtureNumber: -1, promise: null, value: null };
+
+function deterministicCatchup(match) {
+  const { scoreboard } = match;
+  if (scoreboard.legalBalls === 0 && match.balls.length === 0) {
+    return {
+      summary: `${scoreboard.battingTeam.name} are ready to open against ${scoreboard.bowlingTeam.name}.`,
+      bullets: ["Fresh innings about to begin", `${scoreboard.battingTeam.short} batting first`],
+      source: "template",
+    };
+  }
+  const overs = `${Math.floor(scoreboard.legalBalls / 6)}.${scoreboard.legalBalls % 6}`;
+  const topBatter = [...match.battingCard].sort((a, b) => b.runs - a.runs)[0];
+  const topBowler = [...match.bowlingCard].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0];
+  const bullets = [
+    `${scoreboard.battingTeam.short} are ${scoreboard.runs}/${scoreboard.wickets} in ${overs} overs (RR ${scoreboard.runRate.toFixed(2)})`,
+    topBatter ? `Top scorer: ${topBatter.name} (${topBatter.runs} off ${topBatter.balls})` : "Opening batters at the crease",
+    topBowler ? `Top bowler: ${topBowler.name} (${topBowler.wickets}/${topBowler.runs})` : "Bowling attack settling in",
+  ];
+  if (scoreboard.target !== null) {
+    bullets.push(`Chasing ${scoreboard.target} · Need ${Math.max(0, scoreboard.target - scoreboard.runs)} more`);
+  }
+  return {
+    summary: `${scoreboard.battingTeam.name} are ${scoreboard.runs}/${scoreboard.wickets} after ${overs} overs${scoreboard.target !== null ? ` chasing ${scoreboard.target}` : ""}.`,
+    bullets: bullets.slice(0, 3),
+    source: "template",
+  };
+}
+
+export async function generateMatchCatchupSummary(match) {
+  const fallback = deterministicCatchup(match);
+  if (!isAiConfigured() || (match.scoreboard.legalBalls === 0 && match.balls.length === 0)) {
+    return fallback;
+  }
+
+  if (
+    cachedCatchup.fixtureNumber === match.fixtureNumber &&
+    cachedCatchup.value &&
+    match.sequence - cachedCatchup.seq < 4
+  ) {
+    return cachedCatchup.value;
+  }
+  if (cachedCatchup.fixtureNumber === match.fixtureNumber && cachedCatchup.promise) {
+    return cachedCatchup.promise;
+  }
+
+  const context = buildMatchContext(match);
+  const run = (async () => {
+    const raw = await callLlm({
+      system:
+        "You are Krikbuzz Live's match-centre host welcoming a fan who just tuned in. " +
+        "Using ONLY the JSON match data, write a crisp 1-sentence overview and 3 short bullet highlights (max 12 words each) of what has happened so far. " +
+        "Never invent any stat, player, or event not in the JSON. " +
+        'Respond ONLY with JSON: {"summary": "...", "bullets": ["...", "...", "..."]}.',
+      user: JSON.stringify(context),
+      json: true,
+      maxTokens: 180,
+      timeoutMs: 5000,
+    });
+    const parsed = parseJsonSafe(raw);
+    if (parsed && typeof parsed.summary === "string" && Array.isArray(parsed.bullets) && parsed.bullets.length > 0) {
+      const result = {
+        summary: parsed.summary.trim(),
+        bullets: parsed.bullets.map((b) => String(b).trim()).filter(Boolean).slice(0, 3),
+        source: "ai",
+      };
+      cachedCatchup = { seq: match.sequence, fixtureNumber: match.fixtureNumber, promise: null, value: result };
+      return result;
+    }
+    cachedCatchup = { seq: match.sequence, fixtureNumber: match.fixtureNumber, promise: null, value: fallback };
+    return fallback;
+  })();
+
+  cachedCatchup = { ...cachedCatchup, fixtureNumber: match.fixtureNumber, promise: run };
+  return run;
+}
+

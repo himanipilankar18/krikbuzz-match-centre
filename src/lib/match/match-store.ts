@@ -60,6 +60,7 @@ export interface MatchStore {
   blockedNotice: boolean;
   moment: { kind: string; text: string; id: number } | null;
   latestInnings: { result: string; highlights: string[] } | null;
+  matchSummary: { summary: string; bullets: string[]; seq: number; source: "ai" | "template" } | null;
   lastSeq: number;
   started: boolean;
   error: string | null;
@@ -68,6 +69,8 @@ export interface MatchStore {
   openLogin: () => void;
   closeLogin: () => void;
   signInDemo: () => void;
+  signOut: () => void;
+  simulateBall: () => Promise<void>;
   authenticate: (email: string, password: string, name?: string) => Promise<void>;
   choosePrediction: (bucket: PredictionBucket) => Promise<void>;
   sendChat: (text: string) => Promise<"sent" | "rate_limited" | "blocked" | "login_required">;
@@ -152,6 +155,8 @@ function applyEvent(state: MatchStore, event: MatchEvent): Partial<MatchStore> {
       };
     case "sim_status":
       return { connection: event.state, missedBalls: event.missedBalls ?? 0, ...(event.state === "live" ? { error: null } : {}) };
+    case "match_summary":
+      return { matchSummary: { summary: event.summary, bullets: event.bullets, seq: event.seq, source: event.source } };
     case "match_reset":
       return {
         scoreboard: event.scoreboard,
@@ -203,6 +208,7 @@ export const useMatchStore = create<MatchStore>((set, get) => {
     blockedNotice: false,
     moment: null,
     latestInnings: null,
+    matchSummary: null,
     lastSeq: snapshot.seq,
     started: false,
     error: null,
@@ -254,6 +260,13 @@ export const useMatchStore = create<MatchStore>((set, get) => {
       }).catch((error: unknown) => {
         set({ authError: error instanceof Error ? error.message : "Could not start a demo session.", authLoading: false });
       });
+    },
+    signOut: () => {
+      matchTransport.signOut?.();
+      set({ currentUser: null, demoSignedIn: false, authError: null });
+    },
+    simulateBall: async () => {
+      await matchTransport.simulateBall?.();
     },
     authenticate: async (email, password, name) => {
       set({ authLoading: true, authError: null });

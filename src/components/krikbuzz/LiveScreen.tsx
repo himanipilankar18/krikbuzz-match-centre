@@ -62,6 +62,8 @@ export function LiveScreen({ onPredict, onRetry }: { onPredict: () => void; onRe
   const overSummary = useMatchStore((state) => state.overSummary);
   const loading = useMatchStore((state) => state.loading);
   const error = useMatchStore((state) => state.error);
+  const matchSummary = useMatchStore((state) => state.matchSummary);
+  const [summaryOpen, setSummaryOpen] = useState(true);
   const innings = scoreboard.innings === 1 ? "1st innings" : "2nd innings";
   const strikeRate = (runs: number, balls: number) => balls === 0 ? "—" : ((runs / balls) * 100).toFixed(1);
 
@@ -80,6 +82,31 @@ export function LiveScreen({ onPredict, onRetry }: { onPredict: () => void; onRe
         {scoreboard.target !== null && <div className="chase-line"><span>Target <b className="tabular-nums">{scoreboard.target}</b></span><span>Need <b className="tabular-nums">{Math.max(0, scoreboard.target - scoreboard.runs)}</b> off <b className="tabular-nums">{Math.max(0, 120 - scoreboard.legalBalls)}</b></span><span>Req RR <b className="tabular-nums">{scoreboard.requiredRate?.toFixed(2) ?? "—"}</b></span></div>}
         <div className="score-foot"><span><Flame size={15} />{scoreboard.innings === 1 ? "Powerplay is done" : `Chasing ${scoreboard.target}`}</span><span className="tabular-nums">{scoreboard.bowlingTeam.short} bowling</span></div>
       </Card>
+
+      {matchSummary && (
+        <Card className="catchup-card">
+          <div className="catchup-head">
+            <div>
+              <p className="eyebrow">CATCH UP</p>
+              <h2>So far in this match</h2>
+            </div>
+            <div className="catchup-actions">
+              <Pill tone={matchSummary.source === "ai" ? "mint" : "neutral"}>{matchSummary.source === "ai" ? "AI" : "SUMMARY"}</Pill>
+              <button type="button" className="catchup-toggle" onClick={() => setSummaryOpen((open) => !open)}>
+                {summaryOpen ? "Hide" : "Show"}
+              </button>
+            </div>
+          </div>
+          <p className="catchup-summary">{matchSummary.summary}</p>
+          {summaryOpen && matchSummary.bullets.length > 0 && (
+            <ul className="catchup-bullets">
+              {matchSummary.bullets.map((bullet, index) => (
+                <li key={index}>{bullet}</li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      )}
 
       <Card className="over-card">
         <div className="over-card-heading"><div><p className="eyebrow">THE ACTION</p><h2>This over</h2></div><div className="over-total">{overSummary ? <><b>{overSummary.runs}</b> runs <span>·</span> {overSummary.wickets} W</> : <span>Ball by ball</span>}</div></div>

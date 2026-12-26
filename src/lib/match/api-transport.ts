@@ -24,6 +24,7 @@ const eventTypes = new Set([
   "leaderboard",
   "chat",
   "sim_status",
+  "match_summary",
   "match_reset",
 ]);
 
@@ -284,6 +285,21 @@ export class ApiMatchTransport implements MatchTransport {
         rows: this.lastLeaderboard.map((row) => ({ ...row, isCurrentUser: row.id === user.id })),
       });
     }
+  }
+
+  signOut(): void {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(tokenKey);
+      localStorage.removeItem(userKey);
+    }
+    if (this.lastLeaderboard) {
+      this.lastLeaderboard = this.lastLeaderboard.map((row) => ({ ...row, isCurrentUser: false }));
+      this.emit({ type: "leaderboard", seq: this.lastSeq, rows: this.lastLeaderboard });
+    }
+  }
+
+  async simulateBall(): Promise<void> {
+    await request("/api/matches/demo/simulate", { method: "POST" });
   }
 
   simulateDisconnect(): void {

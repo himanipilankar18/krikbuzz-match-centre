@@ -1,13 +1,14 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
+import { createMatchDb } from "./db.mjs";
 import {
   answerMatchQuestion,
   generateBallCommentary,
   generateInningsHighlights,
+  generateMatchCatchupSummary,
   isAiConfigured,
   loadDotEnv,
   moderateChatMessage,
@@ -61,6 +62,7 @@ function initialState() {
       battingCard: [],
       bowlingCard: [],
       fallOfWickets: [],
+      overSummaries: [],
       bowler: { name: bowlers[0], overs: 0, legalBalls: 0, maidens: 0, runs: 0, wickets: 0 },
       balls: [],
       chat: [],
@@ -79,22 +81,6 @@ function initialState() {
       connectedClients: 0,
     },
   };
-}
-
-function readState(filePath) {
-  try {
-    return JSON.parse(readFileSync(filePath, "utf8"));
-  } catch (error) {
-    if (error.code === "ENOENT") return initialState();
-    throw new Error(`Could not load match data at ${filePath}: ${error.message}`);
-  }
-}
-
-function saveState(filePath, state) {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const temporaryPath = `${filePath}.${process.pid}.tmp`;
-  writeFileSync(temporaryPath, JSON.stringify(state), { encoding: "utf8", mode: 0o600 });
-  renameSync(temporaryPath, filePath);
 }
 
 function makeToken(user, secret) {
@@ -209,7 +195,7 @@ function httpError(status, message, details = {}) {
 }
 
 export function createApiServer({
-  dataPath = process.env.KRIKBUZZ_DATA_FILE ?? resolve(process.cwd(), "data", "match-state.json"),
+  dataPath = process.env.KRIKBUZZ_DATA_FILE ?? resolve(process.cwd(), "data", "krikbuzz.db"),
   port = Number(process.env.API_PORT ?? 3001),
   host = process.env.API_HOST ?? "127.0.0.1",
   authSecret = process.env.AUTH_SECRET ?? "local-development-only-change-me",
@@ -221,14 +207,26 @@ export function createApiServer({
   if (process.env.NODE_ENV === "production" && authSecret === "local-development-only-change-me") {
     throw new Error("AUTH_SECRET must be configured outside local development.");
   }
-  const state = readState(resolve(dataPath));
-  const filePath = resolve(dataPath);
+  const db = createMatchDb(dataPath);
+  const base = initialState();
+  const savedMatch = db.loadMatchState();
+  const state = {
+    users: db.loadUsers(),
+    match: {
+      ...base.match,
+      ...(savedMatch ?? {}),
+      balls: db.getRecentBalls(300),
+      chat: db.loadRecentChat(100),
+      predictions: db.loadPredictions(),
+    },
+  };
   state.match.connectedClients = 0;
   state.match.fallOfWickets ??= [];
+  state.match.overSummaries ??= [];
   const sockets = new Set();
   const chatTimes = new Map();
   let timer;
-  const persist = () => saveState(filePath, state);
+  const persistMatch = () => db.saveMatchState(state.match);
   const broadcast = (event) => {
     const payload = JSON.stringify(event);
     for (const client of sockets) {
@@ -237,7 +235,7 @@ export function createApiServer({
   };
 
   if (adminEmail && adminPassword && !state.users.some((user) => user.email === adminEmail.toLowerCase())) {
-    state.users.push({
+    const adminUser = {
       id: randomBytes(12).toString("hex"),
       email: adminEmail.toLowerCase(),
       name: "Match Admin",
@@ -245,8 +243,9 @@ export function createApiServer({
       passwordHash: createBatterPassword(adminPassword),
       points: 0,
       correctCount: 0,
-    });
-    persist();
+    };
+    state.users.push(adminUser);
+    db.insertUser(adminUser);
   }
 
   function currentUser(request) {
@@ -360,6 +359,7 @@ export function createApiServer({
       match.fixtureNumber += 1;
       match.battingIndex = 1 - match.battingIndex;
       match.inningsRuns = [];
+      match.overSummaries = [];
       match.scoreboard = makeScoreboard(1, match.battingIndex);
       match.scoreboard.fixture = `Harbour Lights T20 · ${match.fixtureNumber === 2 ? "Night Match" : `Match ${match.fixtureNumber}`}`;
     }
@@ -391,14 +391,16 @@ export function createApiServer({
     const events = [];
     let updatedLeaderboard = false;
     for (const prediction of match.predictions) {
-      if (prediction.innings !== match.scoreboard.innings || prediction.over !== over || prediction.scoredAt) continue;
+      if (prediction.fixtureNumber !== match.fixtureNumber || prediction.innings !== match.scoreboard.innings || prediction.over !== over || prediction.scoredAt) continue;
       const points = scorePrediction(prediction.bucket, runs);
       prediction.points = points;
       prediction.scoredAt = Date.now();
+      db.scorePrediction(prediction);
       const user = state.users.find((item) => item.id === prediction.userId);
       if (user) {
         user.points = (user.points ?? 0) + points;
         user.correctCount = (user.correctCount ?? 0) + (points === 10 ? 1 : 0);
+        db.updateUserScore(user);
         updatedLeaderboard = true;
       }
       events.push({ type: "prediction_result", seq: match.sequence, over, actualRuns: runs, points, bucket: prediction.bucket, userId: prediction.userId });
@@ -506,14 +508,17 @@ export function createApiServer({
     }
     ball.fallOfWickets = match.fallOfWickets.map((fall) => ({ ...fall }));
     match.balls.push(ball);
+    match.balls = match.balls.slice(-300);
     const afterBall = [];
     if (legalBalls > 0 && legalBalls % 6 === 0) {
+      match.overSummaries.push({ innings: scoreboard.innings, over, runs: match.overRuns, wickets: match.overWickets });
       afterBall.push({ type: "over_end", seq: ball.seq, innings: scoreboard.innings, over, runs: match.overRuns, wickets: match.overWickets });
       afterBall.push(...scoreOverPredictions(match, over, match.overRuns));
       match.overRuns = 0;
       match.overWickets = 0;
     }
-    persist();
+    db.insertBall(ball, match.fixtureNumber);
+    persistMatch();
     for (const event of beforeBall) broadcast(event);
     broadcast(ball);
     for (const event of afterBall) broadcast(event);
@@ -522,7 +527,7 @@ export function createApiServer({
         if (!aiText) return;
         ball.commentary = aiText;
         ball.source = "ai";
-        persist();
+        db.updateBall(ball);
         broadcast({ type: "commentary", seq: match.sequence, ballSeq: ball.seq, text: aiText, source: "ai" });
       });
     }
@@ -546,7 +551,7 @@ export function createApiServer({
         result,
       });
       afterBall.push(...startNextInnings(match));
-      persist();
+      persistMatch();
       for (const event of afterBall.slice(afterBall.findIndex((event) => event.type === "innings_end"))) broadcast(event);
       if (isAiConfigured()) {
         void generateInningsHighlights(summarySnapshot, scoreboard, result).then((highlights) => {
@@ -593,7 +598,7 @@ export function createApiServer({
     };
     match.chat.push(message);
     match.chat = match.chat.slice(-100);
-    persist();
+    db.insertChat(message);
     broadcast({ type: "chat", seq: match.sequence, message });
     return message;
   }
@@ -633,7 +638,7 @@ export function createApiServer({
           correctCount: 0,
         };
         state.users.push(user);
-        persist();
+        db.insertUser(user);
         broadcast({ type: "leaderboard", seq: state.match.sequence, rows: leaderboard(state) });
         send(response, 201, { token: makeToken(user, authSecret), user: publicUser(user) });
         return;
@@ -679,11 +684,16 @@ export function createApiServer({
       if (request.method === "GET" && action === "balls") {
         const since = Number(url.searchParams.get("since") ?? "0");
         if (!Number.isSafeInteger(since) || since < 0) throw httpError(400, "since must be a non-negative sequence number.");
-        send(response, 200, { balls: match.balls.filter((ball) => ball.seq > since) });
+        send(response, 200, { balls: db.getBallsSince(since) });
         return;
       }
       if (request.method === "GET" && action === "leaderboard") {
         send(response, 200, { rows: leaderboard(state) });
+        return;
+      }
+      if (request.method === "GET" && action === "summary") {
+        const catchup = await generateMatchCatchupSummary(match);
+        send(response, 200, { seq: match.sequence, ...catchup });
         return;
       }
       if (request.method === "POST" && action === "predictions") {
@@ -695,13 +705,15 @@ export function createApiServer({
         if (body.innings !== match.scoreboard.innings || body.over !== match.predictionTarget || !match.predictionOpen) {
           throw httpError(423, "That over's prediction window is locked.");
         }
-        if (match.predictions.some((item) => item.userId === user.id && item.innings === body.innings && item.over === body.over)) {
+        if (match.predictions.some((item) => item.userId === user.id && item.fixtureNumber === match.fixtureNumber && item.innings === body.innings && item.over === body.over)) {
           throw httpError(409, "You already predicted this over.");
         }
-        match.predictions.push({ userId: user.id, innings: body.innings, over: body.over, bucket: body.bucket, createdAt: Date.now(), scoredAt: null, points: null });
+        const prediction = { userId: user.id, fixtureNumber: match.fixtureNumber, innings: body.innings, over: body.over, bucket: body.bucket, createdAt: Date.now(), scoredAt: null, points: null };
+        db.insertPrediction(prediction);
+        match.predictions.push(prediction);
         const index = buckets.indexOf(body.bucket);
         match.predictionCounts[index] += 1;
-        persist();
+        persistMatch();
         broadcast({ type: "prediction_counts", seq: match.sequence, counts: getPredictionCounts(match) });
         send(response, 201, { accepted: true });
         return;
@@ -770,9 +782,10 @@ export function createApiServer({
       }
       sockets.add(client);
       state.match.connectedClients += 1;
-      client.send(JSON.stringify({ type: "sim_status", seq: state.match.sequence, state: "catching-up", missedBalls: state.match.balls.filter((ball) => ball.seq > since).length }));
-      for (const ball of state.match.balls) {
-        if (ball.seq > since) client.send(JSON.stringify(ball));
+      const missed = db.getBallsSince(since);
+      client.send(JSON.stringify({ type: "sim_status", seq: state.match.sequence, state: "catching-up", missedBalls: missed.length }));
+      for (const ball of missed) {
+        client.send(JSON.stringify(ball));
       }
       if (state.match.predictionOpen) {
         client.send(JSON.stringify({ type: "prediction_open", seq: state.match.sequence, over: state.match.predictionTarget, closesAt: Date.now() + predictionCloseDelay(state.match, simulatorIntervalMs), counts: getPredictionCounts(state.match) }));
@@ -782,12 +795,17 @@ export function createApiServer({
         client.send(JSON.stringify({ type: "chat", seq: state.match.sequence, message }));
       }
       client.send(JSON.stringify({ type: "sim_status", seq: state.match.sequence, state: "live" }));
+      void generateMatchCatchupSummary(state.match).then((catchup) => {
+        if (client.readyState === 1) {
+          client.send(JSON.stringify({ type: "match_summary", seq: state.match.sequence, ...catchup }));
+        }
+      });
       client.on("message", (data) => {
         try {
           const message = JSON.parse(data.toString());
           if (message.type === "resume" && Number.isSafeInteger(message.lastSeq) && message.lastSeq >= 0) {
-            for (const ball of state.match.balls) {
-              if (ball.seq > message.lastSeq) client.send(JSON.stringify(ball));
+            for (const ball of db.getBallsSince(message.lastSeq)) {
+              client.send(JSON.stringify(ball));
             }
           }
         } catch {
@@ -825,8 +843,14 @@ export function createApiServer({
       for (const client of sockets) client.close();
       websocketServer.close();
       return new Promise((resolveClose, reject) => {
-        if (!server.listening) return resolveClose();
-        server.close((error) => error ? reject(error) : resolveClose());
+        if (!server.listening) {
+          db.close();
+          return resolveClose();
+        }
+        server.close((error) => {
+          db.close();
+          return error ? reject(error) : resolveClose();
+        });
       });
     },
   };

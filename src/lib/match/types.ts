@@ -170,6 +170,14 @@ export interface SimStatusEvent {
   missedBalls?: number;
 }
 
+export interface MatchSummaryEvent {
+  type: "match_summary";
+  seq: number;
+  summary: string;
+  bullets: string[];
+  source: "ai" | "template";
+}
+
 export interface MatchResetEvent {
   type: "match_reset";
   seq: number;
@@ -188,6 +196,7 @@ export type MatchEvent =
   | LeaderboardEvent
   | ChatEvent
   | SimStatusEvent
+  | MatchSummaryEvent
   | MatchResetEvent;
 
 export interface MatchSnapshot {
@@ -231,5 +240,7 @@ export interface MatchTransport {
   authenticate(email: string, password: string, name?: string): Promise<AuthResponse>;
   signInDemo(): Promise<AuthResponse>;
   getCurrentUser(): AuthUser | null;
+  signOut?(): void;
+  simulateBall?(): Promise<void>;
   simulateDisconnect(): void;
 }
