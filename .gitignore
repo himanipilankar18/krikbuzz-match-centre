@@ -20,6 +20,10 @@ dist-ssr
 .wrangler/
 .dev.vars
 
+Krikbuzz Live Build Plan.docx
+problem.md
+/data/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

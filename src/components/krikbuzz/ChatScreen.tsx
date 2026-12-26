@@ -12,6 +12,7 @@ export function ChatScreen({ compact = false }: { compact?: boolean }) {
   const messages = useMatchStore((state) => state.chat);
   const sendChat = useMatchStore((state) => state.sendChat);
   const blockedNotice = useMatchStore((state) => state.blockedNotice);
+  const chatError = useMatchStore((state) => state.chatError);
   const rateLimitUntil = useMatchStore((state) => state.rateLimitUntil);
   const demoSignedIn = useMatchStore((state) => state.demoSignedIn);
   const [text, setText] = useState("");
@@ -33,7 +34,7 @@ export function ChatScreen({ compact = false }: { compact?: boolean }) {
 
   return (
     <Card className={`chat-card ${compact ? "chat-card-compact" : ""}`}>
-      <div className="chat-header"><SectionHeading eyebrow="THE FAN STAND" title="Match chat" action={<span className="chat-online"><span className="online-dot" />Fans here</span>} /><p>Big moments, good banter. Keep it friendly.</p></div>
+      <div className="chat-header"><SectionHeading eyebrow="THE FAN STAND" title="Match chat" action={<span className="chat-online"><span className="online-dot" />Live</span>} /><p>Big moments, good banter. Keep it friendly.</p></div>
       <div className="chat-messages" role="log" aria-label="Match chat messages" aria-live="polite">
         {messages.length === 0 ? <div className="chat-empty"><span><MessageCircle size={22} /></span><strong>{strings.beFirst}</strong><p>Send the first cheer for your team.</p></div> : messages.map((message) => <article className={`chat-message ${message.mine ? "chat-mine" : ""}`} key={message.id}>
           {!message.mine && <ChatAvatar initials={message.initials} tone={message.tone} />}
@@ -45,13 +46,14 @@ export function ChatScreen({ compact = false }: { compact?: boolean }) {
       <div className="chat-bottom">
         {!demoSignedIn && <p className="chat-signin-hint"><ShieldCheck size={14} />Try as a demo fan to join the chat.</p>}
         {blockedNotice && <p className="inline-notice notice-blocked" role="status">{strings.blocked}</p>}
+        {chatError && <p className="inline-notice notice-blocked" role="alert">{chatError}</p>}
         {remaining > 0 && <p className="inline-notice notice-rate" role="status">{strings.rateLimit(remaining)}</p>}
         <form className="chat-composer" onSubmit={(event) => void submit(event)}>
           <label htmlFor="chat-message" className="sr-only">Write a match chat message</label>
-          <input id="chat-message" value={text} onChange={(event) => setText(event.currentTarget.value)} placeholder="Say something nice…" maxLength={180} disabled={remaining > 0} />
+          <input id="chat-message" value={text} onChange={(event) => setText(event.currentTarget.value)} placeholder="Say something nice…" maxLength={200} disabled={remaining > 0} />
           <ActionButton type="submit" aria-label="Send message" disabled={!text.trim() || remaining > 0}><Send size={17} /></ActionButton>
         </form>
-        <div className="chat-safety"><span>180 characters max</span><span><ShieldCheck size={12} /> Friendly chat only</span></div>
+        <div className="chat-safety"><span>200 characters max</span><span><ShieldCheck size={12} /> Friendly chat only</span></div>
       </div>
     </Card>
   );

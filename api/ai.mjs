@@ -1,0 +1,413 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const DEFAULT_TIMEOUT_MS = 6000;
+const ABUSE_PATTERN = /\b(?:idiot|stupid|moron|shut up|hate you|loser|dumbass|scumbag|trash|pathetic|kill yourself|kys)\b/i;
+
+export function loadDotEnv(filePath = resolve(process.cwd(), ".env")) {
+  try {
+    const raw = readFileSync(filePath, "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let value = trimmed.slice(eq + 1).trim();
+      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+        value = value.slice(1, -1);
+      }
+      if (!(key in process.env)) {
+        process.env[key] = value;
+      }
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      console.warn("Could not read .env file:", error.message);
+    }
+  }
+}
+
+function getProviderConfig() {
+  if (process.env.GEMINI_API_KEY) {
+    return {
+      kind: "gemini",
+      apiKey: process.env.GEMINI_API_KEY,
+      model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+    };
+  }
+  if (process.env.GROQ_API_KEY) {
+    return {
+      kind: "openai_compat",
+      apiKey: process.env.GROQ_API_KEY,
+      baseUrl: "https://api.groq.com/openai/v1/chat/completions",
+      model: process.env.GROQ_MODEL || "llama-3.1-8b-instant",
+    };
+  }
+  if (process.env.OPENROUTER_API_KEY) {
+    return {
+      kind: "openai_compat",
+      apiKey: process.env.OPENROUTER_API_KEY,
+      baseUrl: "https://openrouter.ai/api/v1/chat/completions",
+      model: process.env.OPENROUTER_MODEL || "google/gemini-2.0-flash-001",
+    };
+  }
+  if (process.env.OPENAI_API_KEY) {
+    return {
+      kind: "openai_compat",
+      apiKey: process.env.OPENAI_API_KEY,
+      baseUrl: "https://api.openai.com/v1/chat/completions",
+      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+    };
+  }
+  if (process.env.LOVABLE_API_KEY) {
+    return {
+      kind: "openai_compat",
+      apiKey: process.env.LOVABLE_API_KEY,
+      baseUrl: "https://ai.gateway.lovable.dev/v1/chat/completions",
+      model: process.env.LOVABLE_MODEL || "google/gemini-2.5-flash",
+    };
+  }
+  return null;
+}
+
+export function isAiConfigured() {
+  return getProviderConfig() !== null;
+}
+
+async function callLlm({ system, user, json = false, maxTokens = 160, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+  const provider = getProviderConfig();
+  if (!provider) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    if (provider.kind === "gemini") {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(provider.model)}:generateContent?key=${encodeURIComponent(provider.apiKey)}`;
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: "user", parts: [{ text: user }] }],
+          generationConfig: {
+            temperature: json ? 0.1 : 0.6,
+            maxOutputTokens: maxTokens,
+            ...(json ? { responseMimeType: "application/json" } : {}),
+          },
+        }),
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+    }
+
+    const response = await fetch(provider.baseUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${provider.apiKey}`,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: provider.model,
+        temperature: json ? 0.1 : 0.6,
+        max_tokens: maxTokens,
+        ...(json ? { response_format: { type: "json_object" } } : {}),
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+      }),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data?.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseJsonSafe(raw) {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const match = raw.match(/\{[\s\S]*\}/);
+    if (!match) return null;
+    try {
+      return JSON.parse(match[0]);
+    } catch {
+      return null;
+    }
+  }
+}
+
+export async function moderateChatMessage(text) {
+  if (ABUSE_PATTERN.test(text)) {
+    return { allowed: false, reason: "That message was blocked. Keep it friendly." };
+  }
+
+  if (!isAiConfigured()) {
+    return { allowed: true };
+  }
+
+  const raw = await callLlm({
+    system:
+      "You are a sports chat moderator for a live cricket match. " +
+      "Block harassment, hate speech, slurs, profanity, threats, spam, or personal attacks. " +
+      "Allow normal cricket banter, cheering, and friendly rivalry. " +
+      'Respond ONLY with JSON: {"allowed": true} or {"allowed": false, "reason": "short reason"}.',
+    user: `Message: ${JSON.stringify(text)}`,
+    json: true,
+    maxTokens: 60,
+    timeoutMs: 3500,
+  });
+
+  const parsed = parseJsonSafe(raw);
+  if (parsed && parsed.allowed === false) {
+    return { allowed: false, reason: "That message was blocked. Keep it friendly." };
+  }
+  return { allowed: true };
+}
+
+export async function generateBallCommentary(ball) {
+  if (!isAiConfigured()) return null;
+
+  const ballData = {
+    innings: ball.innings,
+    over: ball.over,
+    ballInOver: ball.ballInOver,
+    batter: ball.batter,
+    bowler: ball.bowler,
+    runsBat: ball.runsBat,
+    extraType: ball.extraType,
+    extraRuns: ball.extraRuns,
+    wicket: ball.wicket,
+    dismissal: ball.dismissal ?? null,
+    score: `${ball.scoreboard.runs}/${ball.scoreboard.wickets}`,
+    team: ball.scoreboard.battingTeam.short,
+    target: ball.scoreboard.target,
+  };
+
+  const text = await callLlm({
+    system:
+      "You are a live cricket TV commentator. Write exactly ONE crisp, vivid sentence (max 18 words) describing this ball. " +
+      "Use ONLY the facts in the JSON. Never invent player stats, fielding positions not implied, or extra events. No quotes or markdown.",
+    user: JSON.stringify(ballData),
+    json: false,
+    maxTokens: 60,
+    timeoutMs: 4000,
+  });
+
+  if (!text) return null;
+  return text.replace(/^["']|["']$/g, "").replace(/\s+/g, " ").trim();
+}
+
+function buildMatchContext(match) {
+  const { scoreboard } = match;
+  return {
+    fixture: scoreboard.fixture,
+    innings: scoreboard.innings,
+    battingTeam: scoreboard.battingTeam.name,
+    bowlingTeam: scoreboard.bowlingTeam.name,
+    score: `${scoreboard.runs}/${scoreboard.wickets}`,
+    runs: scoreboard.runs,
+    wickets: scoreboard.wickets,
+    overs: `${Math.floor(scoreboard.legalBalls / 6)}.${scoreboard.legalBalls % 6}`,
+    legalBalls: scoreboard.legalBalls,
+    runRate: Number(scoreboard.runRate.toFixed(2)),
+    target: scoreboard.target,
+    requiredRate: scoreboard.requiredRate !== null ? Number(scoreboard.requiredRate.toFixed(2)) : null,
+    firstInningsTotal: match.inningsRuns?.[0] ?? null,
+    battingCard: match.battingCard.map((b) => ({
+      name: b.name,
+      runs: b.runs,
+      balls: b.balls,
+      fours: b.fours,
+      sixes: b.sixes,
+      out: b.out,
+      striker: b.striker,
+    })),
+    bowlingCard: match.bowlingCard.map((b) => ({
+      name: b.name,
+      overs: b.overs,
+      runs: b.runs,
+      wickets: b.wickets,
+    })),
+    fallOfWickets: match.fallOfWickets ?? [],
+    recentBalls: match.balls.slice(-12).map((b) => ({
+      seq: b.seq,
+      overBall: `${b.over}.${b.ballInOver}`,
+      batter: b.batter,
+      bowler: b.bowler,
+      runsBat: b.runsBat,
+      extraType: b.extraType,
+      extraRuns: b.extraRuns,
+      wicket: b.wicket,
+      dismissal: b.dismissal ?? null,
+    })),
+  };
+}
+
+function deterministicAnswer(question, match, source) {
+  const query = question.toLowerCase();
+  const { scoreboard } = match;
+
+  if (/who will win|predict.*winner|weather|rain|pitch report|other match|ipl|world cup|kohli|rohit|bumrah/.test(query)) {
+    return {
+      answer: "I can only answer questions from this match's stored ball-by-ball data. I can't predict outcomes or answer outside trivia.",
+      source,
+      refused: true,
+    };
+  }
+
+  for (const batter of match.battingCard) {
+    if (query.includes(batter.name.toLowerCase())) {
+      const status = batter.out ? "out" : "not out";
+      return {
+        answer: `${batter.name} has scored ${batter.runs} runs off ${batter.balls} balls (${batter.fours} fours, ${batter.sixes} sixes, ${status}).`,
+        source,
+        refused: false,
+      };
+    }
+  }
+
+  for (const bowler of match.bowlingCard) {
+    if (query.includes(bowler.name.toLowerCase())) {
+      return {
+        answer: `${bowler.name} has bowled ${bowler.overs} overs, conceding ${bowler.runs} runs and taking ${bowler.wickets} wicket${bowler.wickets === 1 ? "" : "s"}.`,
+        source,
+        refused: false,
+      };
+    }
+  }
+
+  if (/top scorer|most runs|highest score/.test(query)) {
+    const top = [...match.battingCard].sort((a, b) => b.runs - a.runs)[0];
+    return {
+      answer: top ? `${top.name} is the top scorer with ${top.runs} from ${top.balls} balls.` : "No batter has faced a ball yet.",
+      source,
+      refused: false,
+    };
+  }
+
+  if (/most wickets|top bowler|best bowler|leading wicket/.test(query)) {
+    const top = [...match.bowlingCard].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0];
+    return {
+      answer: top ? `${top.name} leads the bowling with ${top.wickets} wicket${top.wickets === 1 ? "" : "s"} for ${top.runs} runs in ${top.overs} overs.` : "No bowler has bowled a ball yet.",
+      source,
+      refused: false,
+    };
+  }
+
+  if (/run rate|scoring rate|required rate/.test(query)) {
+    const req = scoreboard.requiredRate !== null ? ` Required rate is ${scoreboard.requiredRate.toFixed(2)}.` : "";
+    return { answer: `${scoreboard.battingTeam.short} are scoring at ${scoreboard.runRate.toFixed(2)} runs per over.${req}`, source, refused: false };
+  }
+
+  if (/how many sixes|number of sixes|sixes/.test(query)) {
+    const sixes = match.battingCard.reduce((sum, batter) => sum + batter.sixes, 0);
+    return { answer: `${scoreboard.battingTeam.name} have hit ${sixes} six${sixes === 1 ? "" : "es"} so far.`, source, refused: false };
+  }
+
+  if (/how many fours|number of fours|fours|boundaries/.test(query)) {
+    const fours = match.battingCard.reduce((sum, batter) => sum + batter.fours, 0);
+    return { answer: `${scoreboard.battingTeam.name} have hit ${fours} four${fours === 1 ? "" : "s"} so far.`, source, refused: false };
+  }
+
+  if (/last ball|previous ball|what just happened/.test(query)) {
+    const last = match.balls[match.balls.length - 1];
+    if (!last) return { answer: "No balls have been bowled yet.", source, refused: false };
+    return {
+      answer: `Ball ${last.over}.${last.ballInOver}: ${last.bowler} to ${last.batter} — ${last.commentary}`,
+      source,
+      refused: false,
+    };
+  }
+
+  if (/score|runs|wickets|overs|target|chasing/.test(query)) {
+    return {
+      answer: `${scoreboard.battingTeam.name} are ${scoreboard.runs}/${scoreboard.wickets} after ${Math.floor(scoreboard.legalBalls / 6)}.${scoreboard.legalBalls % 6} overs${scoreboard.target === null ? "" : `, chasing ${scoreboard.target}`}.`,
+      source,
+      refused: false,
+    };
+  }
+
+  return {
+    answer: "I can answer questions about this match's score, batters, bowlers, run rate, boundaries, or recent balls.",
+    source,
+    refused: true,
+  };
+}
+
+export async function answerMatchQuestion(question, match) {
+  const source = `Based on balls 1 to ${match.sequence}`;
+  if (!isAiConfigured()) {
+    return deterministicAnswer(question, match, source);
+  }
+
+  const context = buildMatchContext(match);
+  const raw = await callLlm({
+    system:
+      "You are Krikbuzz Live's grounded match Q&A assistant. " +
+      "Answer the user's question using ONLY the JSON match data provided. " +
+      "NEVER invent, guess, or extrapolate any number, player, or fact not in the JSON. " +
+      "If the question asks to predict the winner, asks about weather/other matches/outside trivia, or cannot be answered from the JSON, " +
+      'set "refused": true and explain briefly that it is not in the match data. ' +
+      'Respond ONLY with JSON: {"answer": "concise 1-2 sentence answer", "refused": boolean}.',
+    user: `Match Data:\n${JSON.stringify(context)}\n\nQuestion: ${question}`,
+    json: true,
+    maxTokens: 160,
+    timeoutMs: 6000,
+  });
+
+  const parsed = parseJsonSafe(raw);
+  if (parsed && typeof parsed.answer === "string" && parsed.answer.trim()) {
+    return {
+      answer: parsed.answer.trim(),
+      source,
+      refused: Boolean(parsed.refused),
+    };
+  }
+
+  return deterministicAnswer(question, match, source);
+}
+
+export async function generateInningsHighlights(match, scoreboard, result) {
+  const fallback = [
+    `${scoreboard.battingTeam.short}: ${scoreboard.runs}/${scoreboard.wickets}`,
+    `${Math.floor(scoreboard.legalBalls / 6)}.${scoreboard.legalBalls % 6} overs completed`,
+    result,
+  ];
+  if (!isAiConfigured()) return fallback;
+
+  const summaryData = {
+    team: scoreboard.battingTeam.name,
+    score: `${scoreboard.runs}/${scoreboard.wickets}`,
+    overs: `${Math.floor(scoreboard.legalBalls / 6)}.${scoreboard.legalBalls % 6}`,
+    result,
+    topBatters: [...match.battingCard].sort((a, b) => b.runs - a.runs).slice(0, 3),
+    topBowlers: [...match.bowlingCard].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs).slice(0, 2),
+  };
+
+  const raw = await callLlm({
+    system:
+      "Summarize this completed cricket innings in exactly 3 short bullet highlights (max 12 words each) using ONLY the JSON data. " +
+      'Respond ONLY with JSON: {"highlights": ["...", "...", "..."]}.',
+    user: JSON.stringify(summaryData),
+    json: true,
+    maxTokens: 140,
+    timeoutMs: 5000,
+  });
+
+  const parsed = parseJsonSafe(raw);
+  if (parsed && Array.isArray(parsed.highlights) && parsed.highlights.length === 3) {
+    return parsed.highlights.map((item) => String(item).trim()).filter(Boolean);
+  }
+  return fallback;
+}

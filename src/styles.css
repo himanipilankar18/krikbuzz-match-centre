@@ -569,6 +569,8 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .login-form label { margin-top: 3px; color: var(--text-muted); font-size: 9px; font-weight: 750; }
 .login-form input { width: 100%; min-height: 45px; padding: 0 12px; border: 1px solid var(--line-soft); border-radius: 11px; background: var(--surface-deep); color: var(--foreground); font-size: 11px; }
 .login-submit { width: 100%; margin-top: 7px; }
+.login-mode-toggle { min-height: 40px; margin-top: 8px; border: 0; background: transparent; color: var(--brand); font-size: 10px; font-weight: 750; cursor: pointer; }
+.login-mode-toggle:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 .login-separator { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--text-muted); font-size: 9px; }
 .login-separator span { height: 1px; flex: 1; background: var(--line-soft); }
 .demo-fan-button { display: flex; width: 100%; min-height: 46px; align-items: center; justify-content: center; gap: 8px; border: 1px solid oklch(0.81 0.17 157 / 33%); border-radius: 11px; background: oklch(0.81 0.17 157 / 9%); color: var(--brand); font-size: 11px; font-weight: 800; cursor: pointer; }

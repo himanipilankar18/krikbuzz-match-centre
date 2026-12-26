@@ -43,7 +43,7 @@ function VirtualFeed({ balls, loading }: { balls: BallEvent[]; loading: boolean 
           <div className="feed-ball-side"><BallChip ball={ball} compact /><span>{ball.over}.{ball.ballInOver}</span></div>
           <div className="feed-copy">
             <div className="feed-title"><strong>{ball.batter}</strong><span>to</span><strong>{ball.bowler}</strong>{ball.wicket && <Pill tone="amber">OUT</Pill>}</div>
-            {ball.commentary ? <p className="commentary-line">{ball.commentary}<span className="ai-tag">AI</span></p> : <Skeleton className="commentary-shimmer" />}
+            {ball.commentary ? <p className="commentary-line">{ball.commentary}<span className="ai-tag">{ball.source === "ai" ? "AI" : ball.source === "template" ? "TEMPLATE" : ball.source === "live desk" ? "LIVE DESK" : "DEMO"}</span></p> : <Skeleton className="commentary-shimmer" />}
           </div>
         </article>
       ))}
@@ -105,7 +105,7 @@ export function LiveScreen({ onPredict, onRetry }: { onPredict: () => void; onRe
       <Card className="commentary-card">
         <SectionHeading eyebrow="THE LIVE DESK" title="Ball by ball" action={<span className="feed-live"><span className="live-dot" /> Updating live</span>} />
         <VirtualFeed balls={feed} loading={loading} />
-        <div className="feed-footer"><CircleHelp size={13} /><span>Commentary is a locally simulated match feed.</span></div>
+        <div className="feed-footer"><CircleHelp size={13} /><span>Ball data is live; commentary uses a safe template fallback.</span></div>
       </Card>
     </div>
   );

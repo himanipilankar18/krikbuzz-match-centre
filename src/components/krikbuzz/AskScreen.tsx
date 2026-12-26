@@ -46,11 +46,20 @@ export function AskScreen({ compact = false }: { compact?: boolean }) {
     setQuestion("");
     setThinking(true);
     setLines((current) => [...current, { id, question: trimmed, typing: true }]);
-    const answerPromise = ask(trimmed);
-    await new Promise<void>((resolve) => window.setTimeout(resolve, 600));
-    const response = await answerPromise;
-    setLines((current) => current.map((line) => line.id === id ? { id, question: trimmed, response } : line));
-    setThinking(false);
+    try {
+      const answerPromise = ask(trimmed);
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+      const response = await answerPromise;
+      setLines((current) => current.map((line) => line.id === id ? { id, question: trimmed, response } : line));
+    } catch {
+      setLines((current) => current.map((line) => line.id === id ? {
+        id,
+        question: trimmed,
+        response: { answer: "I couldn't reach the match service. Please try again.", source: "Connection error", refused: true },
+      } : line));
+    } finally {
+      setThinking(false);
+    }
   };
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -84,7 +93,7 @@ export function AskScreen({ compact = false }: { compact?: boolean }) {
 
   return (
     <Card className={`ask-card ${compact ? "ask-card-compact" : ""}`}>
-      <div className="ask-heading"><div className="ask-badge"><Sparkles size={17} /></div><div><p className="eyebrow">MATCH BUDDY</p><h2>Ask the match</h2></div><span className="local-label">LOCAL</span></div>
+      <div className="ask-heading"><div className="ask-badge"><Sparkles size={17} /></div><div><p className="eyebrow">MATCH BUDDY</p><h2>Ask the match</h2></div><span className="local-label">MATCH FACTS</span></div>
       <p className="ask-intro">Straight from the scorecard. No guesswork, just match facts.</p>
       <div className="ask-conversation" role="log" aria-label="Match questions and answers" aria-live="polite">
         {lines.length === 0 ? <div className="ask-empty"><CircleHelp size={20} /><p>Ask what’s happening out there.</p></div> : lines.map((line) => <article className="ask-exchange" key={line.id}>

@@ -9,10 +9,10 @@ export function ScorecardScreen({ onRetry }: { onRetry: () => void }) {
   const scoreboard = useMatchStore((state) => state.scoreboard);
   const battingCard = useMatchStore((state) => state.battingCard);
   const bowlingCard = useMatchStore((state) => state.bowlingCard);
+  const fallOfWickets = useMatchStore((state) => state.fallOfWickets);
   const error = useMatchStore((state) => state.error);
   const batRuns = battingCard.reduce((sum, batter) => sum + batter.runs, 0);
   const extras = Math.max(0, scoreboard.runs - batRuns);
-  const falls = battingCard.filter((batter) => batter.out);
   return (
     <div className="screen-stack scorecard-screen">
       {error && <Card className="screen-error"><p>{error}</p><ActionButton onClick={onRetry} variant="secondary"><RefreshCw size={15} />Retry</ActionButton></Card>}
@@ -33,7 +33,7 @@ export function ScorecardScreen({ onRetry }: { onRetry: () => void }) {
         </tbody></table></div>
       </Card>
       <div className="scorecard-bottom-grid">
-        <Card className="details-card"><SectionHeading eyebrow="THE FALL" title="Wickets" />{falls.length ? <ol className="fall-list">{falls.map((batter, index) => <li key={batter.name}><span className="fall-rank">{index + 1}</span><span><b>{batter.name}</b><small>{batter.runs} runs · {batter.balls} balls</small></span><strong>{Math.round(((batRuns - batter.runs) / Math.max(1, falls.length)) + batter.runs)}</strong></li>)}</ol> : <p className="muted-copy">No wickets have fallen in this innings yet.</p>}</Card>
+        <Card className="details-card"><SectionHeading eyebrow="THE FALL" title="Wickets" />{fallOfWickets.length ? <ol className="fall-list">{fallOfWickets.map((fall) => <li key={fall.wicket}><span className="fall-rank">{fall.wicket}</span><span><b>{fall.batter}</b><small>{fall.runs} runs · {fall.overs} overs</small></span><strong>{fall.runs}</strong></li>)}</ol> : <p className="muted-copy">No wickets have fallen in this innings yet.</p>}</Card>
         <Card className="details-card"><SectionHeading eyebrow="MATCH NOTES" title="Extras & rate" /><div className="detail-pair"><span>Extras</span><strong>{extras}</strong></div><div className="detail-pair"><span>Run rate</span><strong>{scoreboard.runRate.toFixed(2)}</strong></div>{scoreboard.target !== null && <div className="detail-pair"><span>Required rate</span><strong>{scoreboard.requiredRate?.toFixed(2) ?? "—"}</strong></div>}</Card>
       </div>
     </div>

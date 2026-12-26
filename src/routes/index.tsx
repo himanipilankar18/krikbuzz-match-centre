@@ -66,11 +66,15 @@ function Index() {
   const openLogin = useMatchStore((state) => state.openLogin);
   const closeLogin = useMatchStore((state) => state.closeLogin);
   const signInDemo = useMatchStore((state) => state.signInDemo);
+  const authenticate = useMatchStore((state) => state.authenticate);
+  const authError = useMatchStore((state) => state.authError);
+  const authLoading = useMatchStore((state) => state.authLoading);
   const moment = useMatchStore((state) => state.moment);
   const clearMoment = useMatchStore((state) => state.clearMoment);
   const [offline, setOfflineState] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [scoreAnnouncement, setScoreAnnouncement] = useState("");
+  const [registering, setRegistering] = useState(false);
   const announcementTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -137,7 +141,11 @@ function Index() {
 
   const submitLogin = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    signInDemo();
+    const form = new FormData(event.currentTarget);
+    const email = String(form.get("email") ?? "");
+    const password = String(form.get("password") ?? "");
+    const name = registering ? String(form.get("name") ?? "") : undefined;
+    void authenticate(email, password, name);
   };
 
   return (
@@ -220,17 +228,20 @@ function Index() {
           <div className="login-mark"><Flame size={19} /></div>
           <p className="eyebrow">JOIN THE FAN STAND</p>
           <h2 id="login-title">Your match. Your call.</h2>
-          <p className="login-copy">Sign in to lock predictions and send a cheer. Browsing stays open to everyone.</p>
+          <p className="login-copy">{registering ? "Create an account to lock predictions and join the fan chat." : "Sign in to lock predictions and send a cheer. Browsing stays open to everyone."}</p>
           <form className="login-form" onSubmit={submitLogin}>
+            {registering && <><label htmlFor="fan-name">Name</label><input id="fan-name" name="name" type="text" placeholder="Your name" autoComplete="name" minLength={2} maxLength={60} required /></>}
             <label htmlFor="fan-email">Email</label>
             <input id="fan-email" name="email" type="email" placeholder="you@example.com" autoComplete="email" required />
             <label htmlFor="fan-password">Password</label>
-            <input id="fan-password" name="password" type="password" placeholder="At least 6 characters" autoComplete="current-password" minLength={6} required />
-            <ActionButton type="submit" className="login-submit">Sign in <ArrowUpRight size={15} /></ActionButton>
+            <input id="fan-password" name="password" type="password" placeholder="At least 8 characters" autoComplete={registering ? "new-password" : "current-password"} minLength={8} required />
+            {authError && <p className="inline-notice notice-blocked" role="alert">{authError}</p>}
+            <ActionButton type="submit" className="login-submit" disabled={authLoading}>{authLoading ? "Please wait…" : registering ? "Create account" : "Sign in"} <ArrowUpRight size={15} /></ActionButton>
           </form>
+          <button className="login-mode-toggle" type="button" onClick={() => setRegistering((value) => !value)}>{registering ? "Already a fan? Sign in" : "New here? Create an account"}</button>
           <div className="login-separator"><span />or<span /></div>
-          <button className="demo-fan-button" type="button" onClick={signInDemo}><Sparkles size={16} />Try as demo fan</button>
-          <p className="mock-login-note"><Check size={12} />Demo only. Your sign-in stays on this device.</p>
+          <button className="demo-fan-button" type="button" onClick={signInDemo} disabled={authLoading}><Sparkles size={16} />Try as demo fan</button>
+          <p className="mock-login-note"><Check size={12} />A demo account is created for you; its session stays on this device.</p>
         </section>
       </div>}
     </div>

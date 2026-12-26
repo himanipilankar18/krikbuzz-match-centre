@@ -1,18 +1,23 @@
 import { create } from "zustand";
-import { matchTransport } from "./mock-transport";
+import { apiMatchTransport } from "./api-transport";
+import { matchTransport as mockTransport } from "./mock-transport";
 import type {
   AskAnswer,
+  AuthUser,
   BallEvent,
   Batter,
   Bowler,
   ChatMessage,
   ConnectionState,
+  FallOfWicket,
   LeaderboardRow,
   MatchEvent,
+  MatchTransport,
   PredictionBucket,
   Scoreboard,
 } from "./types";
 
+const matchTransport: MatchTransport = import.meta.env.VITE_MATCH_TRANSPORT === "mock" ? mockTransport : apiMatchTransport;
 export type MatchTab = "live" | "scorecard" | "predict" | "chat" | "ask";
 
 export interface PredictionState {
@@ -29,6 +34,7 @@ export interface MatchStore {
   bowler: Bowler;
   battingCard: Batter[];
   bowlingCard: Bowler[];
+  fallOfWickets: FallOfWicket[];
   feed: BallEvent[];
   leaderboard: LeaderboardRow[];
   chat: ChatMessage[];
@@ -42,6 +48,11 @@ export interface MatchStore {
   activeTab: MatchTab;
   loginOpen: boolean;
   demoSignedIn: boolean;
+  currentUser: AuthUser | null;
+  authError: string | null;
+  authLoading: boolean;
+  chatError: string | null;
+  predictionError: string | null;
   unreadChat: number;
   loading: boolean;
   offline: boolean;
@@ -57,6 +68,7 @@ export interface MatchStore {
   openLogin: () => void;
   closeLogin: () => void;
   signInDemo: () => void;
+  authenticate: (email: string, password: string, name?: string) => Promise<void>;
   choosePrediction: (bucket: PredictionBucket) => Promise<void>;
   sendChat: (text: string) => Promise<"sent" | "rate_limited" | "blocked" | "login_required">;
   ask: (question: string) => Promise<AskAnswer>;
@@ -68,10 +80,10 @@ export interface MatchStore {
 }
 
 const snapshot = matchTransport.getSnapshot();
-const initialChats: ChatMessage[] = [
+const initialChats: ChatMessage[] = matchTransport.eventSequenceMode === "events" ? [
   { id: "hello-1", name: "Riya Nair", initials: "RN", tone: 1, text: "This one’s going right down to the wire!", at: Date.now() - 76000, mine: false },
   { id: "hello-2", name: "Ayaan Shah", initials: "AS", tone: 2, text: "That run rate is climbing fast 👀", at: Date.now() - 39000, mine: false },
-];
+] : [];
 let unsubscribe: (() => void) | null = null;
 let pendingEvents = new Map<number, MatchEvent>();
 let momentId = 0;
@@ -92,6 +104,7 @@ function applyEvent(state: MatchStore, event: MatchEvent): Partial<MatchStore> {
         ...(event.bowlerStats ? { bowler: event.bowlerStats } : {}),
         ...(event.scorecardBatters ? { battingCard: event.scorecardBatters } : {}),
         ...(event.scorecardBowlers ? { bowlingCard: event.scorecardBowlers } : {}),
+        ...(event.fallOfWickets ? { fallOfWickets: event.fallOfWickets } : {}),
         overBallKinds, moment,
       };
     }
@@ -124,7 +137,7 @@ function applyEvent(state: MatchStore, event: MatchEvent): Partial<MatchStore> {
     case "prediction_counts":
       return { prediction: { ...state.prediction, counts: [...event.counts] } };
     case "prediction_result": {
-      const bucket = state.lockedPrediction?.over === event.over ? state.lockedPrediction.bucket : null;
+      const bucket = state.lockedPrediction?.over === event.over ? state.lockedPrediction.bucket : event.bucket ?? null;
       return {
         lastPredictionResult: { over: event.over, bucket, points: bucket ? event.points : 0, actualRuns: event.actualRuns },
         lockedPrediction: null,
@@ -138,19 +151,21 @@ function applyEvent(state: MatchStore, event: MatchEvent): Partial<MatchStore> {
         unreadChat: event.message.mine || state.activeTab === "chat" ? state.unreadChat : state.unreadChat + 1,
       };
     case "sim_status":
-      return { connection: event.state, missedBalls: event.missedBalls ?? 0 };
+      return { connection: event.state, missedBalls: event.missedBalls ?? 0, ...(event.state === "live" ? { error: null } : {}) };
     case "match_reset":
       return {
         scoreboard: event.scoreboard,
         batters: [],
         battingCard: [],
         bowlingCard: [],
+        fallOfWickets: [],
         bowler: { name: "Kabir Khan", overs: 0, legalBalls: 0, maidens: 0, runs: 0, wickets: 0 },
         feed: [],
         overBallKinds: [],
         overSummary: null,
         latestInnings: null,
         lastPredictionResult: null,
+        lockedPrediction: null,
       };
   }
 }
@@ -162,20 +177,26 @@ export const useMatchStore = create<MatchStore>((set, get) => {
     bowler: snapshot.bowler,
     battingCard: snapshot.battingCard,
     bowlingCard: snapshot.bowlingCard,
+    fallOfWickets: snapshot.fallOfWickets,
     feed: snapshot.history,
     leaderboard: [],
     chat: initialChats,
-    prediction: { open: true, targetOver: 16, closesAt: Date.now() + 9000, selected: null, counts: [16, 28, 25, 18, 13] },
+    prediction: { open: false, targetOver: 1, closesAt: 0, selected: null, counts: [0, 0, 0] },
     lockedPrediction: null,
     lastPredictionResult: null,
     overBallKinds: snapshot.history,
-    overSummary: { over: 14, runs: 12, wickets: 1 },
+    overSummary: null,
     connection: "live",
     missedBalls: 0,
     activeTab: "live",
     loginOpen: false,
     demoSignedIn: false,
-    unreadChat: 2,
+    currentUser: null,
+    authError: null,
+    authLoading: false,
+    chatError: null,
+    predictionError: null,
+    unreadChat: 0,
     loading: true,
     offline: false,
     rateLimitUntil: null,
@@ -187,9 +208,21 @@ export const useMatchStore = create<MatchStore>((set, get) => {
     error: null,
     start: () => {
       if (get().started) return;
-      set({ started: true, loading: true, error: null });
+      const user = matchTransport.getCurrentUser();
+      set({ started: true, loading: true, error: null, currentUser: user, demoSignedIn: user !== null });
       const onEvents = (incoming: MatchEvent | MatchEvent[]) => {
-        for (const event of Array.isArray(incoming) ? incoming : [incoming]) pendingEvents.set(event.seq, event);
+        const events = Array.isArray(incoming) ? incoming : [incoming];
+        if (matchTransport.eventSequenceMode === "balls") {
+          for (const event of events) {
+            if (event.type !== "ball") {
+              set((state) => ({ ...state, ...applyEvent(state, event) }));
+              continue;
+            }
+            pendingEvents.set(event.seq, event);
+          }
+        } else {
+          for (const event of events) pendingEvents.set(event.seq, event);
+        }
         const ready: MatchEvent[] = [];
         let nextSeq = get().lastSeq + 1;
         while (pendingEvents.has(nextSeq)) {
@@ -214,25 +247,56 @@ export const useMatchStore = create<MatchStore>((set, get) => {
     },
     openLogin: () => set({ loginOpen: true }),
     closeLogin: () => set({ loginOpen: false }),
-    signInDemo: () => set({ demoSignedIn: true, loginOpen: false }),
+    signInDemo: () => {
+      set({ authLoading: true, authError: null });
+      void matchTransport.signInDemo().then(({ user }) => {
+        set({ currentUser: user, demoSignedIn: true, loginOpen: false, authLoading: false });
+      }).catch((error: unknown) => {
+        set({ authError: error instanceof Error ? error.message : "Could not start a demo session.", authLoading: false });
+      });
+    },
+    authenticate: async (email, password, name) => {
+      set({ authLoading: true, authError: null });
+      try {
+        const { user } = await matchTransport.authenticate(email, password, name);
+        set({ currentUser: user, demoSignedIn: true, loginOpen: false, authLoading: false });
+      } catch (error) {
+        set({ authError: error instanceof Error ? error.message : "Could not sign you in.", authLoading: false });
+      }
+    },
     choosePrediction: async (bucket) => {
       if (!get().demoSignedIn) {
         set({ loginOpen: true });
         return;
       }
       if (!get().prediction.open) return;
-      const accepted = await matchTransport.sendPrediction(bucket);
-      if (accepted) set((state) => ({ prediction: { ...state.prediction, selected: bucket } }));
+      try {
+        const accepted = await matchTransport.sendPrediction(bucket, get().scoreboard.innings, get().prediction.targetOver);
+        if (accepted) set((state) => ({ predictionError: null, prediction: { ...state.prediction, selected: bucket } }));
+        else set({ loginOpen: true });
+      } catch (error) {
+        set({ predictionError: error instanceof Error ? error.message : "Could not save your prediction." });
+      }
     },
     sendChat: async (text) => {
       if (!get().demoSignedIn) {
         set({ loginOpen: true });
         return "login_required";
       }
-      const result = await matchTransport.sendChat(text);
+      let result: "sent" | "rate_limited" | "blocked" | "login_required";
+      try {
+        result = await matchTransport.sendChat(text);
+      } catch (error) {
+        set({ chatError: error instanceof Error ? error.message : "Could not send your message." });
+        return "blocked";
+      }
+      if (result === "login_required") {
+        set({ loginOpen: true });
+        return result;
+      }
       if (result === "blocked") set({ blockedNotice: true });
       if (result === "rate_limited") set({ rateLimitUntil: matchTransport.getChatRateLimitUntil() });
-      if (result === "sent") set({ blockedNotice: false, rateLimitUntil: null });
+      if (result === "sent") set({ blockedNotice: false, rateLimitUntil: null, chatError: null });
       return result;
     },
     ask: (question) => matchTransport.ask(question),

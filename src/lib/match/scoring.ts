@@ -50,15 +50,13 @@ export function getBallKind(input: DeliveryInput): BallKind {
 }
 
 export function bucketForRuns(runs: number): string {
-  if (runs <= 3) return "0–3";
-  if (runs <= 6) return "4–6";
-  if (runs <= 9) return "7–9";
-  if (runs <= 13) return "10–13";
-  return "14+";
+  if (runs <= 5) return "0-5";
+  if (runs <= 10) return "6-10";
+  return "11+";
 }
 
 export function scorePrediction(bucket: string, actualRuns: number): number {
-  const buckets = ["0–3", "4–6", "7–9", "10–13", "14+"];
+  const buckets = ["0-5", "6-10", "11+"];
   const selectedIndex = buckets.indexOf(bucket);
   const actualIndex = buckets.indexOf(bucketForRuns(actualRuns));
   if (selectedIndex < 0 || actualIndex < 0) return 0;

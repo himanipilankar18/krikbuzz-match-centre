@@ -1,5 +1,7 @@
 import { applyDelivery, getBallKind, getRequiredRate, getRunRate, scorePrediction } from "./scoring";
 import type {
+  AuthResponse,
+  AuthUser,
   AskAnswer,
   Batter,
   BallEvent,
@@ -111,6 +113,7 @@ function makeInitialSnapshot(): MatchSnapshot {
     bowler: { name: "Kabir Khan", overs: 3.3, legalBalls: 21, maidens: 0, runs: 24, wickets: 2 },
     battingCard: initialBattingCard.map((batter) => ({ ...batter })),
     bowlingCard: initialBowlingCard.map((bowler) => ({ ...bowler })),
+    fallOfWickets: [],
     history: seedHistory.map((ball) => ({ ...ball, scoreboard: cloneScoreboard(ball.scoreboard) })),
   };
 }
@@ -132,6 +135,7 @@ function formatCommentary(ball: BallEvent): string {
 }
 
 export class MockTransport implements MatchTransport {
+  readonly eventSequenceMode = "events" as const;
   private listeners = new Set<(events: MatchEvent | MatchEvent[]) => void>();
   private snapshot = makeInitialSnapshot();
   private battingBook = initialBattingCard.map((batter) => ({ ...batter }));
@@ -145,12 +149,11 @@ export class MockTransport implements MatchTransport {
   private overRuns = 2;
   private overWickets = 0;
   private inningsRuns: number[] = [142];
-  private strikerIndex = 0;
   private nextBatterIndex = 6;
   private predictionOpen = true;
   private predictionTarget = 16;
   private picks = new Map<number, PredictionBucket>();
-  private predictionCounts = [16, 28, 25, 18, 13];
+  private predictionCounts = [40, 35, 25];
   private leaderboard = seedRows.map((row) => ({ ...row }));
   private sentAt: number[] = [];
   private chatRateLimitUntil = 0;
@@ -166,6 +169,7 @@ export class MockTransport implements MatchTransport {
       bowler: { ...this.snapshot.bowler },
       battingCard: this.snapshot.battingCard.map((batter) => ({ ...batter })),
       bowlingCard: this.snapshot.bowlingCard.map((bowler) => ({ ...bowler })),
+      fallOfWickets: this.snapshot.fallOfWickets.map((fall) => ({ ...fall })),
       history: this.snapshot.history.map((ball) => ({ ...ball, scoreboard: cloneScoreboard(ball.scoreboard) })),
     };
   }
@@ -184,17 +188,17 @@ export class MockTransport implements MatchTransport {
     this.startClock();
   }
 
-  async sendPrediction(bucket: PredictionBucket): Promise<boolean> {
+  async sendPrediction(bucket: PredictionBucket, _innings: number, _over: number): Promise<boolean> {
     if (!this.predictionOpen) return false;
     this.picks.set(this.predictionTarget, bucket);
-    const bucketIndex = ["0–3", "4–6", "7–9", "10–13", "14+"].indexOf(bucket);
+    const bucketIndex = ["0-5", "6-10", "11+"].indexOf(bucket);
     if (bucketIndex >= 0) this.predictionCounts[bucketIndex] = (this.predictionCounts[bucketIndex] ?? 0) + 1;
     this.emit({ type: "prediction_counts", seq: this.nextSeq(), counts: [...this.predictionCounts] });
     this.emit({ type: "leaderboard", seq: this.nextSeq(), rows: this.currentLeaderboard() });
     return true;
   }
 
-  async sendChat(text: string): Promise<"sent" | "rate_limited" | "blocked"> {
+  async sendChat(text: string): Promise<"sent" | "rate_limited" | "blocked" | "login_required"> {
     const trimmed = text.trim();
     if (!trimmed) return "blocked";
     if (/\b(?:idiot|stupid|moron|shut up|hate you|loser)\b/i.test(trimmed)) return "blocked";
@@ -221,6 +225,24 @@ export class MockTransport implements MatchTransport {
 
   getChatRateLimitUntil(): number {
     return this.chatRateLimitUntil;
+  }
+
+  async authenticate(email: string, _password: string, name?: string): Promise<AuthResponse> {
+    const user: AuthUser = {
+      id: email.toLowerCase(),
+      email: email.toLowerCase(),
+      name: name ?? email.split("@")[0] ?? "Fan",
+      role: "fan",
+    };
+    return { token: "mock-token", user };
+  }
+
+  async signInDemo(): Promise<AuthResponse> {
+    return { token: "mock-token", user: { id: "demo", email: "demo@example.test", name: "Demo Fan", role: "fan" } };
+  }
+
+  getCurrentUser(): AuthUser | null {
+    return null;
   }
 
   async ask(question: string): Promise<AskAnswer> {
@@ -368,6 +390,18 @@ export class MockTransport implements MatchTransport {
     delivery.bowlerStats = { ...this.snapshot.bowler };
     delivery.scorecardBatters = this.snapshot.battingCard.map((item) => ({ ...item }));
     delivery.scorecardBowlers = this.snapshot.bowlingCard.map((item) => ({ ...item }));
+    if (wicket) {
+      this.snapshot = {
+        ...this.snapshot,
+        fallOfWickets: [...this.snapshot.fallOfWickets, {
+          wicket: updatedScoreboard.wickets,
+          batter: delivery.batter,
+          runs: updatedScoreboard.runs,
+          overs: `${Math.floor(updatedScoreboard.legalBalls / 6)}.${updatedScoreboard.legalBalls % 6}`,
+        }],
+      };
+    }
+    delivery.fallOfWickets = this.snapshot.fallOfWickets.map((fall) => ({ ...fall }));
     this.snapshot = { ...this.snapshot, scoreboard: updatedScoreboard, history: [...this.snapshot.history.slice(-11), delivery] };
     this.overRuns += runsBat + extraRuns;
     if (wicket) this.overWickets += 1;
@@ -402,8 +436,10 @@ export class MockTransport implements MatchTransport {
 
   private updateBattingAndBowling(ball: BallEvent, currentBatter: Batter | undefined, bowlerName: string): void {
     if (!currentBatter) return;
+    const runsForStrike = ball.runsBat + (ball.extraType === "bye" || ball.extraType === "leg-bye" ? ball.extraRuns : 0);
+    const oddRuns = runsForStrike % 2 === 1;
     const batters = this.snapshot.batters.map((item) => {
-      if (item.name !== currentBatter.name) return { ...item, striker: false };
+      if (item.name !== currentBatter.name) return { ...item, striker: !ball.wicket && !item.out && oddRuns };
       return {
         ...item,
         runs: item.runs + ball.runsBat,
@@ -411,17 +447,21 @@ export class MockTransport implements MatchTransport {
         fours: item.fours + (ball.runsBat === 4 ? 1 : 0),
         sixes: item.sixes + (ball.runsBat === 6 ? 1 : 0),
         out: ball.wicket,
-        striker: !ball.wicket && ((ball.runsBat + ball.extraRuns) % 2 === 0 ? item.striker : !item.striker),
+        striker: !ball.wicket && !oddRuns,
       };
     });
     if (ball.wicket && this.nextBatterIndex < 11) {
       const replaceIndex = batters.findIndex((item) => item.name === currentBatter.name);
       const name = batterNames[this.firstBattingIndex]?.[this.nextBatterIndex] ?? `Batter ${this.nextBatterIndex + 1}`;
       this.nextBatterIndex += 1;
-      if (replaceIndex >= 0) batters[replaceIndex] = newBatter(name, true);
-      this.strikerIndex = replaceIndex === 0 ? 1 : 0;
+      if (replaceIndex >= 0) {
+        const next = newBatter(name, !oddRuns);
+        const otherIndex = replaceIndex === 0 ? 1 : 0;
+        const otherBatter = batters[otherIndex];
+        if (otherBatter) batters[otherIndex] = { ...otherBatter, striker: oddRuns };
+        batters[replaceIndex] = next;
+      }
     }
-    if (!ball.wicket && (ball.runsBat + ball.extraRuns) % 2 === 1) this.strikerIndex = this.strikerIndex === 0 ? 1 : 0;
 
     for (const updatedBatter of batters) {
       const existing = this.battingBook.findIndex((item) => item.name === updatedBatter.name);
@@ -438,7 +478,7 @@ export class MockTransport implements MatchTransport {
       overs: Number(`${Math.floor(legalBalls / 6)}.${legalBalls % 6}`),
       maidens: previousBowler?.maidens ?? 0,
       runs: (previousBowler?.runs ?? 0) + conceded,
-      wickets: (previousBowler?.wickets ?? 0) + (ball.wicket ? 1 : 0),
+      wickets: (previousBowler?.wickets ?? 0) + (ball.wicket && ball.dismissal !== "run out" ? 1 : 0),
     };
     const existingBowler = this.bowlingBook.findIndex((item) => item.name === bowlerName);
     if (existingBowler < 0) this.bowlingBook = [...this.bowlingBook, currentBowler];
@@ -485,6 +525,7 @@ export class MockTransport implements MatchTransport {
       bowler: { name: "Kabir Khan", overs: 0, legalBalls: 0, maidens: 0, runs: 0, wickets: 0 },
       battingCard: [],
       bowlingCard: [],
+      fallOfWickets: [],
       history: [],
     };
     this.battingBook = [];
@@ -492,7 +533,6 @@ export class MockTransport implements MatchTransport {
     this.deliveryCount = 0;
     this.overRuns = 0;
     this.overWickets = 0;
-    this.strikerIndex = 0;
     this.nextBatterIndex = 2;
     this.predictionOpen = true;
     this.predictionTarget = 2;
@@ -512,6 +552,7 @@ export class MockTransport implements MatchTransport {
       bowler: { name: "Kabir Khan", overs: 0, legalBalls: 0, maidens: 0, runs: 0, wickets: 0 },
       battingCard: [],
       bowlingCard: [],
+      fallOfWickets: [],
       history: [],
     };
     this.battingBook = [];

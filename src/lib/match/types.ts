@@ -1,6 +1,6 @@
 export type ExtraType = "none" | "wide" | "no-ball" | "bye" | "leg-bye";
 export type BallKind = "dot" | "run" | "four" | "six" | "wicket" | "wide" | "no-ball" | "bye" | "leg-bye";
-export type PredictionBucket = "0–3" | "4–6" | "7–9" | "10–13" | "14+";
+export type PredictionBucket = "0-5" | "6-10" | "11+";
 export type ConnectionState = "live" | "reconnecting" | "catching-up";
 
 export interface Team {
@@ -43,6 +43,13 @@ export interface Bowler {
   wickets: number;
 }
 
+export interface FallOfWicket {
+  wicket: number;
+  batter: string;
+  runs: number;
+  overs: string;
+}
+
 export interface BallEvent {
   type: "ball";
   seq: number;
@@ -60,11 +67,12 @@ export interface BallEvent {
   kind: BallKind;
   scoreboard: Scoreboard;
   commentary?: string;
-  source?: "mock AI" | "live desk";
+  source?: "mock AI" | "live desk" | "template" | "ai";
   batterStats?: Batter[];
   bowlerStats?: Bowler;
   scorecardBatters?: Batter[];
   scorecardBowlers?: Bowler[];
+  fallOfWickets?: FallOfWicket[];
 }
 
 export interface CommentaryEvent {
@@ -72,7 +80,7 @@ export interface CommentaryEvent {
   seq: number;
   ballSeq: number;
   text: string;
-  source: "mock AI" | "live desk";
+  source: "mock AI" | "live desk" | "template" | "ai";
 }
 
 export interface OverEndEvent {
@@ -119,6 +127,7 @@ export interface PredictionResultEvent {
   over: number;
   actualRuns: number;
   points: number;
+  bucket?: PredictionBucket;
 }
 
 export interface LeaderboardRow {
@@ -188,6 +197,7 @@ export interface MatchSnapshot {
   bowler: Bowler;
   battingCard: Batter[];
   bowlingCard: Bowler[];
+  fallOfWickets: FallOfWicket[];
   history: BallEvent[];
 }
 
@@ -197,13 +207,29 @@ export interface AskAnswer {
   refused: boolean;
 }
 
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: "fan" | "admin";
+}
+
+export interface AuthResponse {
+  token: string;
+  user: AuthUser;
+}
+
 export interface MatchTransport {
+  eventSequenceMode: "events" | "balls";
   connect(lastSeq: number): Promise<void>;
   onEvent(handler: (events: MatchEvent | MatchEvent[]) => void): () => void;
   getSnapshot(): MatchSnapshot;
-  sendPrediction(bucket: PredictionBucket): Promise<boolean>;
-  sendChat(text: string): Promise<"sent" | "rate_limited" | "blocked">;
+  sendPrediction(bucket: PredictionBucket, innings: number, over: number): Promise<boolean>;
+  sendChat(text: string): Promise<"sent" | "rate_limited" | "blocked" | "login_required">;
   getChatRateLimitUntil(): number;
   ask(question: string): Promise<AskAnswer>;
+  authenticate(email: string, password: string, name?: string): Promise<AuthResponse>;
+  signInDemo(): Promise<AuthResponse>;
+  getCurrentUser(): AuthUser | null;
   simulateDisconnect(): void;
 }
