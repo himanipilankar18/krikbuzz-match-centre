@@ -2,7 +2,7 @@
 
 A mobile-first, real-time cricket match centre featuring sub-second WebSocket score updates, missed-ball replay on reconnect, over-by-over predictions with a live leaderboard, rate-limited & AI-moderated fan chat, and grounded AI commentary and Q&A.
 
-**Live demo:** `<LIVE_URL>`
+**Live demo:** `https://krikbuzz-match-centre-ho5j.onrender.com`
 
 ---
 
@@ -115,9 +115,8 @@ flowchart LR
 
 ## Demo Account
 
-Fans can click **Try as demo fan** on the dashboard or sign in with a seeded account:
-- Email: `<DEMO_FAN_EMAIL>`
-- Password: `<DEMO_FAN_PASSWORD>`
+Fans can click on SIGN UP on the dashboard and create a account:
+
 
 ---
 
