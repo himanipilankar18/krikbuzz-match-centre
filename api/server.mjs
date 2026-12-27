@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
-import { resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 import { createMatchDb } from "./db.mjs";
@@ -28,6 +29,27 @@ const names = [
 const bowlers = ["Kabir Khan", "Zoya Sethi", "Mihir Joshi", "Tara Bose", "Irfan Mir"];
 const buckets = ["0-5", "6-10", "11+"];
 const maxBodyBytes = 16 * 1024;
+const mimeTypes = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".ico": "image/x-icon",
+  ".txt": "text/plain; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+};
+
+function findStaticDir() {
+  for (const candidate of [".output/public", "dist/client", "dist"]) {
+    const full = resolve(process.cwd(), candidate);
+    if (existsSync(join(full, "index.html"))) return full;
+  }
+  return null;
+}
 
 function makeScoreboard(innings = 1, battingIndex = 0, target = null, runs = 0, wickets = 0, legalBalls = 0) {
   const battingTeam = teams[battingIndex];
@@ -197,15 +219,16 @@ function httpError(status, message, details = {}) {
 
 export function createApiServer({
   dataPath = process.env.KRIKBUZZ_DATA_FILE ?? resolve(process.cwd(), "data", "krikbuzz.db"),
-  port = Number(process.env.API_PORT ?? 3001),
+  port = Number(process.env.PORT ?? process.env.API_PORT ?? 3001),
   host = process.env.API_HOST ?? "127.0.0.1",
   authSecret = process.env.AUTH_SECRET ?? "local-development-only-change-me",
   adminEmail = process.env.ADMIN_EMAIL,
   adminPassword = process.env.ADMIN_PASSWORD,
+  demoPassword = process.env.DEMO_PASSWORD,
   simulatorIntervalMs = 2500,
   startSimulator = process.env.START_SIMULATOR !== "false",
   redisUrl = process.env.REDIS_URL,
-  instanceId = process.env.INSTANCE_ID ?? randomBytes(4).toString("hex"),
+  instanceId = process.env.INSTANCE_ID ?? process.env.WORKER_ID ?? randomBytes(4).toString("hex"),
 } = {}) {
   if (process.env.NODE_ENV === "production" && authSecret === "local-development-only-change-me") {
     throw new Error("AUTH_SECRET must be configured outside local development.");
@@ -227,13 +250,23 @@ export function createApiServer({
   state.match.fallOfWickets ??= [];
   state.match.overSummaries ??= [];
   const sockets = new Set();
-  const chatTimes = new Map();
+  const dbEpoch = db.getEpoch();
   let timer;
+  let heartbeatTimer;
+  let lastBallAt = Date.now();
+  const staticDir = findStaticDir();
   const persistMatch = () => db.saveMatchState(state.match);
   const localBroadcast = (event) => {
     const payload = JSON.stringify(event);
     for (const client of sockets) {
-      if (client.readyState === 1) client.send(payload);
+      if (client.readyState !== 1) continue;
+      if (client.bufferedAmount > 64 * 1024) {
+        sockets.delete(client);
+        state.match.connectedClients = Math.max(0, state.match.connectedClients - 1);
+        client.terminate();
+        continue;
+      }
+      client.send(payload);
     }
   };
   const pubsub = redisUrl
@@ -247,6 +280,7 @@ export function createApiServer({
             state.match.sequence = event.seq;
           }
           if (event.type === "ball" && event.scoreboard) {
+            lastBallAt = Date.now();
             state.match.scoreboard = event.scoreboard;
             if (event.batterStats) state.match.batters = event.batterStats;
             if (event.bowlerStats) state.match.bowler = event.bowlerStats;
@@ -287,6 +321,19 @@ export function createApiServer({
     };
     state.users.push(adminUser);
     db.insertUser(adminUser);
+  }
+  if (demoPassword && !state.users.some((user) => user.email === "demo@krikbuzz.app")) {
+    const demoUser = {
+      id: randomBytes(12).toString("hex"),
+      email: "demo@krikbuzz.app",
+      name: "Demo Fan",
+      role: "fan",
+      passwordHash: createBatterPassword(demoPassword),
+      points: 0,
+      correctCount: 0,
+    };
+    state.users.push(demoUser);
+    db.insertUser(demoUser);
   }
 
   function currentUser(request) {
@@ -560,6 +607,7 @@ export function createApiServer({
     }
     db.insertBall(ball, match.fixtureNumber);
     persistMatch();
+    lastBallAt = Date.now();
     for (const event of beforeBall) broadcast(event);
     broadcast(ball);
     for (const event of afterBall) broadcast(event);
@@ -618,15 +666,12 @@ export function createApiServer({
       throw httpError(422, moderation.reason ?? "That message was blocked. Keep it friendly.");
     }
     const now = Date.now();
-    const recent = (chatTimes.get(user.id) ?? []).filter((time) => now - time < 10_000);
+    const recent = db.getRecentUserChatTimes(user.id, now - 10_000);
     if (recent.length >= 5) {
-      chatTimes.set(user.id, recent);
       throw httpError(429, "You are sending messages too quickly.", {
         retryAfter: Math.max(1, Math.ceil(((recent[0] ?? now) + 10_000 - now) / 1000)),
       });
     }
-    recent.push(now);
-    chatTimes.set(user.id, recent);
     const message = {
       id: randomBytes(12).toString("hex"),
       name: user.name,
@@ -658,6 +703,22 @@ export function createApiServer({
       }
       if (request.method === "GET" && url.pathname === "/api/health") {
         send(response, 200, { status: "ok" });
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/healthz") {
+        const lastBallAgeMs = Date.now() - lastBallAt;
+        const healthy = lastBallAgeMs < 15_000;
+        send(response, healthy ? 200 : 503, { status: healthy ? "ok" : "stale", lastBallAgeMs });
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/status") {
+        send(response, 200, {
+          workerId: instanceId,
+          lastBallAgeMs: Date.now() - lastBallAt,
+          redisConnected: pubsub ? pubsub.isConnected() : false,
+          aiAvailable: isAiConfigured(),
+          clients: sockets.size,
+        });
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/auth/signup") {
@@ -700,7 +761,19 @@ export function createApiServer({
 
       const matchRoute = url.pathname.match(/^\/api\/matches\/([^/]+)(?:\/(.*))?$/);
       if (!matchRoute) {
-        send(response, 404, { error: "Not found." });
+        if (request.method === "GET" && !url.pathname.startsWith("/api/") && staticDir) {
+        const safePath = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
+        const candidate = resolve(staticDir, safePath);
+        const insideStatic = candidate === staticDir || candidate.startsWith(`${staticDir}${process.platform === "win32" ? "\\" : "/"}`);
+        const filePath = insideStatic && existsSync(candidate) && statSync(candidate).isFile()
+          ? candidate
+          : join(staticDir, "index.html");
+        const contentType = mimeTypes[extname(filePath)] ?? "application/octet-stream";
+        response.writeHead(200, { "content-type": contentType });
+        response.end(readFileSync(filePath));
+        return;
+      }
+      send(response, 404, { error: "Not found." });
         return;
       }
       const match = getMatch(matchRoute[1]);
@@ -780,6 +853,18 @@ export function createApiServer({
         send(response, 200, { ball: generateBall() });
         return;
       }
+      if (request.method === "GET" && !url.pathname.startsWith("/api/") && staticDir) {
+        const safePath = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
+        const candidate = resolve(staticDir, safePath);
+        const insideStatic = candidate === staticDir || candidate.startsWith(`${staticDir}${process.platform === "win32" ? "\\" : "/"}`);
+        const filePath = insideStatic && existsSync(candidate) && statSync(candidate).isFile()
+          ? candidate
+          : join(staticDir, "index.html");
+        const contentType = mimeTypes[extname(filePath)] ?? "application/octet-stream";
+        response.writeHead(200, { "content-type": contentType });
+        response.end(readFileSync(filePath));
+        return;
+      }
       send(response, 404, { error: "Not found." });
     } catch (error) {
       if (response.headersSent) {
@@ -822,9 +907,14 @@ export function createApiServer({
         return;
       }
       sockets.add(client);
+      client.isAlive = true;
+      client.on("pong", () => {
+        client.isAlive = true;
+      });
       state.match.connectedClients += 1;
-      const missed = db.getBallsSince(since);
-      client.send(JSON.stringify({ type: "sim_status", seq: state.match.sequence, state: "catching-up", missedBalls: missed.length }));
+      const effectiveSince = since > state.match.sequence ? 0 : since;
+      const missed = db.getBallsSince(effectiveSince);
+      client.send(JSON.stringify({ type: "sim_status", seq: state.match.sequence, epoch: dbEpoch, state: "catching-up", missedBalls: missed.length }));
       for (const ball of missed) {
         client.send(JSON.stringify(ball));
       }
@@ -835,7 +925,7 @@ export function createApiServer({
       for (const message of state.match.chat.slice(-50)) {
         client.send(JSON.stringify({ type: "chat", seq: state.match.sequence, message }));
       }
-      client.send(JSON.stringify({ type: "sim_status", seq: state.match.sequence, state: "live" }));
+      client.send(JSON.stringify({ type: "sim_status", seq: state.match.sequence, epoch: dbEpoch, state: "live" }));
       void generateMatchCatchupSummary(state.match).then((catchup) => {
         if (client.readyState === 1) {
           client.send(JSON.stringify({ type: "match_summary", seq: state.match.sequence, ...catchup }));
@@ -860,8 +950,28 @@ export function createApiServer({
     });
   });
 
+  heartbeatTimer = setInterval(() => {
+    for (const client of sockets) {
+      if (client.isAlive === false) {
+        sockets.delete(client);
+        state.match.connectedClients = Math.max(0, state.match.connectedClients - 1);
+        client.terminate();
+        continue;
+      }
+      client.isAlive = false;
+      client.ping();
+    }
+  }, 25_000);
+  heartbeatTimer.unref();
+
   if (startSimulator) {
-    timer = setInterval(generateBall, simulatorIntervalMs);
+    timer = setInterval(() => {
+      try {
+        generateBall();
+      } catch (err) {
+        console.error("Simulator tick failed:", err);
+      }
+    }, simulatorIntervalMs);
     timer.unref();
   }
 
@@ -881,6 +991,7 @@ export function createApiServer({
     },
     close() {
       if (timer) clearInterval(timer);
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
       pubsub?.close();
       for (const client of sockets) client.close();
       websocketServer.close();
@@ -899,6 +1010,12 @@ export function createApiServer({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  process.on("uncaughtException", (err) => {
+    console.error("Uncaught exception:", err);
+  });
+  process.on("unhandledRejection", (reason) => {
+    console.error("Unhandled rejection:", reason);
+  });
   const api = createApiServer();
   const address = await api.listen();
   console.log(`Krikbuzz API listening on http://${address.address}:${address.port}`);

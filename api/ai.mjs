@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -77,6 +78,21 @@ export function isAiConfigured() {
 
 let lastLlmErrorLogAt = 0;
 let commentaryCooldownUntil = 0;
+const commentaryCache = new Map();
+const dailyCounters = { date: new Date().toISOString().slice(0, 10), counts: {} };
+
+function countAiCall(task) {
+  const today = new Date().toISOString().slice(0, 10);
+  if (dailyCounters.date !== today) {
+    dailyCounters.date = today;
+    dailyCounters.counts = {};
+  }
+  dailyCounters.counts[task] = (dailyCounters.counts[task] ?? 0) + 1;
+}
+
+export function getAiStats() {
+  return { date: dailyCounters.date, counts: { ...dailyCounters.counts } };
+}
 
 function logLlmFailure(provider, status, detail = "", elapsedMs = 0) {
   const now = Date.now();
@@ -161,10 +177,11 @@ async function callLlmOnce(provider, { system, user, json = false, maxTokens = 1
   }
 }
 
-async function callLlm(options) {
+async function callLlm(options, task = "general") {
   const provider = getProviderConfig();
   if (!provider) return null;
 
+  countAiCall(task);
   const first = await callLlmOnce(provider, options);
   if (first.text) return first.text;
   if (!first.retryable || provider.kind !== "gemini") return null;
@@ -210,7 +227,7 @@ export async function moderateChatMessage(text) {
     json: true,
     maxTokens: 60,
     timeoutMs: 6000,
-  });
+  }, "moderation");
 
   if (!raw) return { allowed: true };
 
@@ -241,6 +258,21 @@ export async function generateBallCommentary(ball) {
     target: ball.scoreboard.target,
   };
 
+  const ballKey = createHash("sha256")
+    .update(JSON.stringify({
+      runsBat: ballData.runsBat,
+      extraType: ballData.extraType,
+      extraRuns: ballData.extraRuns,
+      wicket: ballData.wicket,
+      dismissal: ballData.dismissal,
+      batter: ballData.batter,
+      bowler: ballData.bowler,
+    }))
+    .digest("hex");
+
+  const cached = commentaryCache.get(ballKey);
+  if (cached) return cached;
+
   const text = await callLlm({
     system:
       "You are a live cricket TV commentator. Write exactly ONE crisp, vivid sentence (max 18 words) describing this ball. " +
@@ -249,10 +281,16 @@ export async function generateBallCommentary(ball) {
     json: false,
     maxTokens: 60,
     timeoutMs: 30000,
-  });
+  }, "commentary");
 
   if (!text) return null;
-  return text.replace(/^["']|["']$/g, "").replace(/\s+/g, " ").trim();
+  const cleaned = text.replace(/^["']|["']$/g, "").replace(/\s+/g, " ").trim();
+  if (commentaryCache.size >= 300) {
+    const oldestKey = commentaryCache.keys().next().value;
+    if (oldestKey) commentaryCache.delete(oldestKey);
+  }
+  commentaryCache.set(ballKey, cleaned);
+  return cleaned;
 }
 
 function buildMatchContext(match) {
@@ -412,7 +450,7 @@ export async function answerMatchQuestion(question, match) {
     json: true,
     maxTokens: 160,
     timeoutMs: 12000,
-  });
+  }, "ask");
 
   const parsed = parseJsonSafe(raw);
   if (parsed && typeof parsed.answer === "string" && parsed.answer.trim()) {
@@ -451,7 +489,7 @@ export async function generateInningsHighlights(match, scoreboard, result) {
     json: true,
     maxTokens: 140,
     timeoutMs: 15000,
-  });
+  }, "highlights");
 
   const parsed = parseJsonSafe(raw);
   if (parsed && Array.isArray(parsed.highlights) && parsed.highlights.length === 3) {
@@ -518,7 +556,7 @@ export async function generateMatchCatchupSummary(match) {
       json: true,
       maxTokens: 180,
       timeoutMs: 15000,
-    });
+    }, "catchup");
     const parsed = parseJsonSafe(raw);
     if (parsed && typeof parsed.summary === "string" && Array.isArray(parsed.bullets) && parsed.bullets.length > 0) {
       const result = {

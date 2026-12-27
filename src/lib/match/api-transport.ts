@@ -12,6 +12,7 @@ import type {
 const apiBase = (import.meta.env["VITE_API_BASE_URL"] ?? "").replace(/\/$/, "");
 const tokenKey = "krikbuzz.auth.token";
 const userKey = "krikbuzz.auth.user";
+const epochKey = "krikbuzz.match.epoch";
 const eventTypes = new Set([
   "ball",
   "commentary",
@@ -106,6 +107,7 @@ export class ApiMatchTransport implements MatchTransport {
   private readonly listeners = new Set<(events: MatchEvent | MatchEvent[]) => void>();
   private socket: WebSocket | null = null;
   private lastSeq = 0;
+  private lastEpoch: string | null = typeof localStorage === "undefined" ? null : localStorage.getItem(epochKey);
   private retryCount = 0;
   private reconnectTimer: number | null = null;
   private starting: Promise<void> | null = null;
@@ -157,7 +159,20 @@ export class ApiMatchTransport implements MatchTransport {
           socket.close(1003, "Invalid event");
           return;
         }
-        if (event.type === "ball") {
+        if (event.type === "sim_status") {
+          const epochChanged = Boolean(event.epoch && this.lastEpoch && event.epoch !== this.lastEpoch);
+          const seqRewound = event.seq < this.lastSeq;
+          if (event.epoch) {
+            this.lastEpoch = event.epoch;
+            if (typeof localStorage !== "undefined") localStorage.setItem(epochKey, event.epoch);
+          }
+          if (epochChanged || seqRewound) {
+            this.lastSeq = 0;
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: "resume", lastSeq: 0 }));
+            }
+          }
+        } else if (event.type === "ball") {
           if (event.seq <= this.lastSeq) return;
           this.lastSeq = event.seq;
         } else if (event.type === "chat") {

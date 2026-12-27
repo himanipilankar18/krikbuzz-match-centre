@@ -166,6 +166,7 @@ export interface ChatEvent {
 export interface SimStatusEvent {
   type: "sim_status";
   seq: number;
+  epoch?: string;
   state: ConnectionState;
   missedBalls?: number;
 }

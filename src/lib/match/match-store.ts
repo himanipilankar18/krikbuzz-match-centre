@@ -68,6 +68,7 @@ export interface MatchStore {
   latestInnings: { result: string; highlights: string[] } | null;
   matchSummary: { summary: string; bullets: string[]; seq: number; source: "ai" | "template" } | null;
   wicketAlerts: boolean;
+  epoch: string | null;
   lastSeq: number;
   started: boolean;
   error: string | null;
@@ -162,8 +163,29 @@ function applyEvent(state: MatchStore, event: MatchEvent): Partial<MatchStore> {
         chat: [...state.chat, event.message].slice(-60),
         unreadChat: event.message.mine || state.activeTab === "chat" ? state.unreadChat : state.unreadChat + 1,
       };
-    case "sim_status":
-      return { connection: event.state, missedBalls: event.missedBalls ?? 0, ...(event.state === "live" ? { error: null } : {}) };
+    case "sim_status": {
+      const epochChanged = Boolean(event.epoch && state.epoch && event.epoch !== state.epoch);
+      const seqRewound = event.seq < state.lastSeq;
+      if (epochChanged || seqRewound) {
+        pendingEvents.clear();
+        return {
+          epoch: event.epoch ?? state.epoch,
+          lastSeq: 0,
+          feed: [],
+          overBallKinds: [],
+          overSummary: null,
+          connection: event.state,
+          missedBalls: event.missedBalls ?? 0,
+          ...(event.state === "live" ? { error: null } : {}),
+        };
+      }
+      return {
+        ...(event.epoch ? { epoch: event.epoch } : {}),
+        connection: event.state,
+        missedBalls: event.missedBalls ?? 0,
+        ...(event.state === "live" ? { error: null } : {}),
+      };
+    }
     case "match_summary":
       return { matchSummary: { summary: event.summary, bullets: event.bullets, seq: event.seq, source: event.source } };
     case "match_reset":
@@ -218,6 +240,7 @@ export const useMatchStore = create<MatchStore>((set, get) => {
     latestInnings: null,
     matchSummary: null,
     wicketAlerts: getSavedWicketAlertsEnabled(),
+    epoch: null,
     lastSeq: snapshot.seq,
     started: false,
     error: null,

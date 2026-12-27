@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -62,7 +63,17 @@ export function createMatchDb(dataPath) {
     );
 
     CREATE INDEX IF NOT EXISTS idx_chat_at ON chat (at DESC);
+    CREATE INDEX IF NOT EXISTS idx_chat_user_at ON chat (user_id, at DESC);
+
+    CREATE TABLE IF NOT EXISTS meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
   `);
+
+  db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('epoch', ?)").run(randomBytes(8).toString("hex"));
+  const epochRow = db.prepare("SELECT value FROM meta WHERE key = 'epoch'").get();
+  const epoch = epochRow?.value ?? randomBytes(8).toString("hex");
 
   const stmts = {
     getAllUsers: db.prepare("SELECT id, email, name, role, password_hash AS passwordHash, points, correct_count AS correctCount FROM users"),
@@ -83,12 +94,16 @@ export function createMatchDb(dataPath) {
     scorePrediction: db.prepare("UPDATE predictions SET points = ?, scored_at = ? WHERE user_id = ? AND fixture_number = ? AND innings = ? AND over = ?"),
 
     getRecentChat: db.prepare("SELECT id, user_id AS userId, name, initials, tone, text, at FROM chat ORDER BY at DESC LIMIT ?"),
+    getRecentUserChatTimes: db.prepare("SELECT at FROM chat WHERE user_id = ? AND at >= ? ORDER BY at ASC"),
     insertChat: db.prepare("INSERT INTO chat (id, user_id, name, initials, tone, text, at) VALUES (?, ?, ?, ?, ?, ?, ?)"),
     pruneOldChat: db.prepare("DELETE FROM chat WHERE id NOT IN (SELECT id FROM chat ORDER BY at DESC LIMIT 200)"),
   };
 
   return {
     db,
+    getEpoch() {
+      return epoch;
+    },
     loadUsers() {
       return stmts.getAllUsers.all().map((row) => ({ ...row }));
     },
@@ -132,6 +147,9 @@ export function createMatchDb(dataPath) {
     },
     loadRecentChat(limit = 100) {
       return stmts.getRecentChat.all(limit).reverse().map((row) => ({ ...row, mine: false }));
+    },
+    getRecentUserChatTimes(userId, sinceMs) {
+      return stmts.getRecentUserChatTimes.all(userId, sinceMs).map((row) => row.at);
     },
     insertChat(message) {
       stmts.insertChat.run(message.id, message.userId, message.name, message.initials, message.tone, message.text, message.at);

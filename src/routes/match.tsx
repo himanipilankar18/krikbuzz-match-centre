@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ErrorInfo, type FormEvent, type ReactNode } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -60,6 +60,30 @@ type SideTab = "predict" | "chat" | "ask";
 function userInitials(name?: string | null) {
   if (!name) return "FN";
   return name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "FN";
+}
+
+class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { hasError: boolean }> {
+  constructor(props: { label: string; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`Tab "${this.props.label}" error:`, error, info);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="surface-card screen-error">
+          <p>Could not render {this.props.label}.</p>
+          <ActionButton variant="secondary" onClick={() => this.setState({ hasError: false })}>Retry</ActionButton>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 function MatchPage() {
@@ -230,12 +254,16 @@ function MatchPage() {
         </div>
 
         <section className="mobile-view" aria-label={`${tabs.find((tabItem) => tabItem.id === activeTab)?.label ?? "Live"} match screen`}>
-          {selectedScreen()}
+          <TabErrorBoundary key={activeTab} label={tabs.find((tabItem) => tabItem.id === activeTab)?.label ?? "Live"}>
+            {selectedScreen()}
+          </TabErrorBoundary>
         </section>
 
         <section className="desktop-layout desktop-layout-clean" aria-label="Live match overview">
           <div className="desktop-column desktop-primary">
-            {activeTab === "scorecard" ? <ScorecardScreen onRetry={retry} /> : <LiveScreen onPredict={() => setSideTab("predict")} onRetry={retry} />}
+            <TabErrorBoundary key={activeTab === "scorecard" ? "scorecard" : "live"} label={activeTab === "scorecard" ? "Scorecard" : "Live"}>
+              {activeTab === "scorecard" ? <ScorecardScreen onRetry={retry} /> : <LiveScreen onPredict={() => setSideTab("predict")} onRetry={retry} />}
+            </TabErrorBoundary>
           </div>
           <div className="desktop-column desktop-sidepanel">
             <div className="side-switcher" role="tablist" aria-label="Fan stand panels">
@@ -254,9 +282,11 @@ function MatchPage() {
                 <span>Ask AI</span>
               </button>
             </div>
-            {sideTab === "predict" && <PredictScreen />}
-            {sideTab === "chat" && <ChatScreen />}
-            {sideTab === "ask" && <Suspense fallback={<div className="screen-loading">Opening match buddy…</div>}><AskScreen /></Suspense>}
+            <TabErrorBoundary key={sideTab} label={sideTab}>
+              {sideTab === "predict" && <PredictScreen />}
+              {sideTab === "chat" && <ChatScreen />}
+              {sideTab === "ask" && <Suspense fallback={<div className="screen-loading">Opening match buddy…</div>}><AskScreen /></Suspense>}
+            </TabErrorBoundary>
           </div>
         </section>
       </main>

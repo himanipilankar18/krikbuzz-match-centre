@@ -93,6 +93,9 @@ export function createRedisPubSub({ redisUrl, channel = "krikbuzz:match:demo", o
   let pubSocket = null;
   let subSocket = null;
   let pubReady = false;
+  let subReady = false;
+  let pubBackoff = 1000;
+  let subBackoff = 1000;
   const pendingPub = [];
 
   function sendAuth(socket) {
@@ -114,6 +117,7 @@ export function createRedisPubSub({ redisUrl, channel = "krikbuzz:match:demo", o
     socket.on("connect", () => {
       sendAuth(socket);
       pubReady = true;
+      pubBackoff = 1000;
       while (pendingPub.length > 0) {
         const payload = pendingPub.shift();
         socket.write(encodeCommand(["PUBLISH", channel, payload]));
@@ -125,7 +129,11 @@ export function createRedisPubSub({ redisUrl, channel = "krikbuzz:match:demo", o
     });
     socket.on("close", () => {
       pubReady = false;
-      if (!closed) setTimeout(connectPub, 1500).unref();
+      if (!closed) {
+        const delay = pubBackoff;
+        pubBackoff = Math.min(pubBackoff * 2, 15_000);
+        setTimeout(connectPub, delay).unref();
+      }
     });
   }
 
@@ -146,13 +154,20 @@ export function createRedisPubSub({ redisUrl, channel = "krikbuzz:match:demo", o
     socket.on("connect", () => {
       sendAuth(socket);
       socket.write(encodeCommand(["SUBSCRIBE", channel]));
+      subReady = true;
+      subBackoff = 1000;
     });
     socket.on("data", (chunk) => parser.push(chunk));
     socket.on("error", (err) => {
       if (!closed) console.warn(`[redis] sub error: ${err.message}`);
     });
     socket.on("close", () => {
-      if (!closed) setTimeout(connectSub, 1500).unref();
+      subReady = false;
+      if (!closed) {
+        const delay = subBackoff;
+        subBackoff = Math.min(subBackoff * 2, 15_000);
+        setTimeout(connectSub, delay).unref();
+      }
     });
   }
 
@@ -168,6 +183,9 @@ export function createRedisPubSub({ redisUrl, channel = "krikbuzz:match:demo", o
         pendingPub.push(payload);
         if (pendingPub.length > 100) pendingPub.shift();
       }
+    },
+    isConnected() {
+      return pubReady && subReady;
     },
     close() {
       closed = true;
