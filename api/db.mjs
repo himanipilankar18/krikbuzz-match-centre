@@ -5,9 +5,10 @@ import { DatabaseSync } from "node:sqlite";
 export function createMatchDb(dataPath) {
   const resolved = resolve(dataPath).replace(/\.json$/i, ".db");
   mkdirSync(dirname(resolved), { recursive: true });
-  const db = new DatabaseSync(resolved);
+  const db = new DatabaseSync(resolved, { timeout: 5000 });
 
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
 

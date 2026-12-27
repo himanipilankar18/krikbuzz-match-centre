@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "dev:cluster": "node scripts/cluster.mjs",
+    "redis:fake": "node scripts/fake-redis.mjs",
     "dev:api": "node api/server.mjs",
     "dev:web": "vite dev",
     "build": "vite build",

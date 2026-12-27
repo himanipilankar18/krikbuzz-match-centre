@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, CircleHelp, Flame, Radio, RefreshCw, Sparkles } from "lucide-react";
+import { ArrowRight, Bell, BellOff, CircleHelp, Flame, Radio, RefreshCw, Sparkles, Trophy, X } from "lucide-react";
 import { useMatchStore } from "@/lib/match/match-store";
 import { formatOvers } from "@/lib/match/scoring";
 import { strings } from "@/lib/match/strings";
@@ -63,7 +63,12 @@ export function LiveScreen({ onPredict, onRetry }: { onPredict: () => void; onRe
   const loading = useMatchStore((state) => state.loading);
   const error = useMatchStore((state) => state.error);
   const matchSummary = useMatchStore((state) => state.matchSummary);
+  const latestInnings = useMatchStore((state) => state.latestInnings);
+  const dismissInningsSummary = useMatchStore((state) => state.dismissInningsSummary);
+  const wicketAlerts = useMatchStore((state) => state.wicketAlerts);
+  const toggleWicketAlerts = useMatchStore((state) => state.toggleWicketAlerts);
   const [summaryOpen, setSummaryOpen] = useState(true);
+  const [alertHint, setAlertHint] = useState<string | null>(null);
   const innings = scoreboard.innings === 1 ? "1st innings" : "2nd innings";
   const strikeRate = (runs: number, balls: number) => balls === 0 ? "—" : ((runs / balls) * 100).toFixed(1);
 
@@ -73,8 +78,25 @@ export function LiveScreen({ onPredict, onRetry }: { onPredict: () => void; onRe
       <Card className="score-hero">
         <div className="score-hero-top">
           <div className="team-identity"><TeamBadge team={scoreboard.battingTeam} size={48} /><div><p className="eyebrow">{scoreboard.fixture}</p><h2>{scoreboard.battingTeam.name}</h2><p className="team-subtitle">{innings} <span>·</span> {scoreboard.battingTeam.short} at the crease</p></div></div>
-          <Pill tone="live"><span className="live-dot" />LIVE</Pill>
+          <div className="hero-badges">
+            <button
+              type="button"
+              className={`wicket-alert-btn ${wicketAlerts ? "wicket-alert-on" : ""}`}
+              onClick={() => void toggleWicketAlerts().then((perm) => {
+                if (perm === "denied") setAlertHint("Notifications blocked in browser settings.");
+                else if (perm === "unsupported") setAlertHint("Notifications are not supported in this browser.");
+                else setAlertHint(null);
+              })}
+              title={wicketAlerts ? "Wicket alerts on" : "Enable wicket push notifications"}
+              aria-pressed={wicketAlerts}
+            >
+              {wicketAlerts ? <Bell size={13} /> : <BellOff size={13} />}
+              <span>{wicketAlerts ? "Wicket alerts on" : "Wicket alerts"}</span>
+            </button>
+            <Pill tone="live"><span className="live-dot" />LIVE</Pill>
+          </div>
         </div>
+        {alertHint && <p className="inline-notice notice-rate">{alertHint}</p>}
         <div className="score-line">
           <div><p className="score-value tabular-nums">{scoreboard.runs}<span className="score-slash">/</span>{scoreboard.wickets}</p><p className="score-caption">Runs / wickets</p></div>
           <div className="score-meta"><span className="overs-value tabular-nums">{formatOvers(scoreboard.legalBalls)} <small>overs</small></span><span className="runrate-value">RR <b className="tabular-nums">{scoreboard.runRate.toFixed(2)}</b></span></div>
@@ -82,6 +104,28 @@ export function LiveScreen({ onPredict, onRetry }: { onPredict: () => void; onRe
         {scoreboard.target !== null && <div className="chase-line"><span>Target <b className="tabular-nums">{scoreboard.target}</b></span><span>Need <b className="tabular-nums">{Math.max(0, scoreboard.target - scoreboard.runs)}</b> off <b className="tabular-nums">{Math.max(0, 120 - scoreboard.legalBalls)}</b></span><span>Req RR <b className="tabular-nums">{scoreboard.requiredRate?.toFixed(2) ?? "—"}</b></span></div>}
         <div className="score-foot"><span><Flame size={15} />{scoreboard.innings === 1 ? "Powerplay is done" : `Chasing ${scoreboard.target}`}</span><span className="tabular-nums">{scoreboard.bowlingTeam.short} bowling</span></div>
       </Card>
+
+      {latestInnings && (
+        <Card className="innings-summary-card">
+          <div className="catchup-head">
+            <div>
+              <p className="eyebrow"><Trophy size={12} /> INNINGS COMPLETE</p>
+              <h2>{latestInnings.result}</h2>
+            </div>
+            <div className="catchup-actions">
+              <Pill tone="amber">3 HIGHLIGHTS</Pill>
+              <button type="button" className="catchup-toggle" onClick={dismissInningsSummary} aria-label="Dismiss innings summary">
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+          <ul className="catchup-bullets">
+            {latestInnings.highlights.map((item, index) => (
+              <li key={index}>{item}</li>
+            ))}
+          </ul>
+        </Card>
+      )}
 
       {matchSummary && (
         <Card className="catchup-card">

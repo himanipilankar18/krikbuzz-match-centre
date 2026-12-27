@@ -1,6 +1,12 @@
 import { create } from "zustand";
 import { apiMatchTransport } from "./api-transport";
 import { matchTransport as mockTransport } from "./mock-transport";
+import {
+  getSavedWicketAlertsEnabled,
+  notifyWicket,
+  requestWicketAlertsPermission,
+  setSavedWicketAlertsEnabled,
+} from "./notifications";
 import type {
   AskAnswer,
   AuthUser,
@@ -61,6 +67,7 @@ export interface MatchStore {
   moment: { kind: string; text: string; id: number } | null;
   latestInnings: { result: string; highlights: string[] } | null;
   matchSummary: { summary: string; bullets: string[]; seq: number; source: "ai" | "template" } | null;
+  wicketAlerts: boolean;
   lastSeq: number;
   started: boolean;
   error: string | null;
@@ -80,6 +87,8 @@ export interface MatchStore {
   retry: () => void;
   markChatRead: () => void;
   clearMoment: (id: number) => void;
+  dismissInningsSummary: () => void;
+  toggleWicketAlerts: () => Promise<NotificationPermission | "unsupported">;
 }
 
 const snapshot = matchTransport.getSnapshot();
@@ -168,7 +177,6 @@ function applyEvent(state: MatchStore, event: MatchEvent): Partial<MatchStore> {
         feed: [],
         overBallKinds: [],
         overSummary: null,
-        latestInnings: null,
         lastPredictionResult: null,
         lockedPrediction: null,
       };
@@ -209,6 +217,7 @@ export const useMatchStore = create<MatchStore>((set, get) => {
     moment: null,
     latestInnings: null,
     matchSummary: null,
+    wicketAlerts: getSavedWicketAlertsEnabled(),
     lastSeq: snapshot.seq,
     started: false,
     error: null,
@@ -243,7 +252,12 @@ export const useMatchStore = create<MatchStore>((set, get) => {
         if (ready.length === 0) return;
         set((state) => {
           let updated: MatchStore = state;
-          for (const event of ready) updated = { ...updated, ...applyEvent(updated, event), lastSeq: event.seq };
+          for (const event of ready) {
+            updated = { ...updated, ...applyEvent(updated, event), lastSeq: event.seq };
+            if (event.type === "ball" && event.wicket && updated.wicketAlerts && updated.connection === "live") {
+              void notifyWicket(event);
+            }
+          }
           return updated;
         });
       };
@@ -324,6 +338,17 @@ export const useMatchStore = create<MatchStore>((set, get) => {
     },
     markChatRead: () => set({ unreadChat: 0 }),
     clearMoment: (id) => { if (get().moment?.id === id) set({ moment: null }); },
+    dismissInningsSummary: () => set({ latestInnings: null }),
+    toggleWicketAlerts: async () => {
+      if (get().wicketAlerts) {
+        setSavedWicketAlertsEnabled(false);
+        set({ wicketAlerts: false });
+        return "granted";
+      }
+      const permission = await requestWicketAlertsPermission();
+      set({ wicketAlerts: permission === "granted" });
+      return permission;
+    },
   };
   return initial;
 });

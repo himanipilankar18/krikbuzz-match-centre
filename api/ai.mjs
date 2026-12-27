@@ -126,6 +126,7 @@ async function callLlmOnce(provider, { system, user, json = false, maxTokens = 1
       return { text: data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null, retryable: false };
     }
 
+    const useJsonFormat = json && !provider.model.includes("gpt-oss");
     const response = await fetch(provider.baseUrl, {
       method: "POST",
       headers: {
@@ -136,8 +137,8 @@ async function callLlmOnce(provider, { system, user, json = false, maxTokens = 1
       body: JSON.stringify({
         model: provider.model,
         temperature: json ? 0.1 : 0.6,
-        max_tokens: maxTokens,
-        ...(json ? { response_format: { type: "json_object" } } : {}),
+        max_tokens: provider.model.includes("gpt-oss") ? Math.max(maxTokens, 320) : maxTokens,
+        ...(useJsonFormat ? { response_format: { type: "json_object" } } : {}),
         messages: [
           { role: "system", content: system },
           { role: "user", content: user },

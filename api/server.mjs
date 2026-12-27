@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 import { createMatchDb } from "./db.mjs";
+import { createRedisPubSub } from "./redis-pubsub.mjs";
 import {
   answerMatchQuestion,
   generateBallCommentary,
@@ -202,7 +203,9 @@ export function createApiServer({
   adminEmail = process.env.ADMIN_EMAIL,
   adminPassword = process.env.ADMIN_PASSWORD,
   simulatorIntervalMs = 2500,
-  startSimulator = true,
+  startSimulator = process.env.START_SIMULATOR !== "false",
+  redisUrl = process.env.REDIS_URL,
+  instanceId = process.env.INSTANCE_ID ?? randomBytes(4).toString("hex"),
 } = {}) {
   if (process.env.NODE_ENV === "production" && authSecret === "local-development-only-change-me") {
     throw new Error("AUTH_SECRET must be configured outside local development.");
@@ -227,11 +230,49 @@ export function createApiServer({
   const chatTimes = new Map();
   let timer;
   const persistMatch = () => db.saveMatchState(state.match);
-  const broadcast = (event) => {
+  const localBroadcast = (event) => {
     const payload = JSON.stringify(event);
     for (const client of sockets) {
       if (client.readyState === 1) client.send(payload);
     }
+  };
+  const pubsub = redisUrl
+    ? createRedisPubSub({
+        redisUrl,
+        channel: "krikbuzz:match:demo",
+        onMessage: (envelope) => {
+          if (!envelope || envelope.instanceId === instanceId || !envelope.event) return;
+          const event = envelope.event;
+          if (typeof event.seq === "number" && event.seq > state.match.sequence) {
+            state.match.sequence = event.seq;
+          }
+          if (event.type === "ball" && event.scoreboard) {
+            state.match.scoreboard = event.scoreboard;
+            if (event.batterStats) state.match.batters = event.batterStats;
+            if (event.bowlerStats) state.match.bowler = event.bowlerStats;
+            if (event.scorecardBatters) state.match.battingCard = event.scorecardBatters;
+            if (event.scorecardBowlers) state.match.bowlingCard = event.scorecardBowlers;
+            if (event.fallOfWickets) state.match.fallOfWickets = event.fallOfWickets;
+            if (!state.match.balls.some((b) => b.seq === event.seq)) {
+              state.match.balls.push(event);
+              state.match.balls = state.match.balls.slice(-300);
+            }
+          } else if (event.type === "commentary") {
+            const targetBall = state.match.balls.find((b) => b.seq === event.ballSeq);
+            if (targetBall) {
+              targetBall.commentary = event.text;
+              targetBall.source = event.source;
+            }
+          } else if (event.type === "match_reset" && event.scoreboard) {
+            state.match.scoreboard = event.scoreboard;
+          }
+          localBroadcast(event);
+        },
+      })
+    : null;
+  const broadcast = (event) => {
+    localBroadcast(event);
+    pubsub?.publish({ instanceId, event });
   };
 
   if (adminEmail && adminPassword && !state.users.some((user) => user.email === adminEmail.toLowerCase())) {
@@ -840,6 +881,7 @@ export function createApiServer({
     },
     close() {
       if (timer) clearInterval(timer);
+      pubsub?.close();
       for (const client of sockets) client.close();
       websocketServer.close();
       return new Promise((resolveClose, reject) => {
