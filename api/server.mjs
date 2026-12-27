@@ -44,7 +44,7 @@ const mimeTypes = {
 };
 
 function findStaticDir() {
-  for (const candidate of [".output/public", "dist/client", "dist"]) {
+  for (const candidate of ["dist/client", "dist"]) {
     const full = resolve(process.cwd(), candidate);
     if (existsSync(join(full, "index.html"))) return full;
   }
@@ -761,7 +761,14 @@ export function createApiServer({
 
       const matchRoute = url.pathname.match(/^\/api\/matches\/([^/]+)(?:\/(.*))?$/);
       if (!matchRoute) {
-        if (request.method === "GET" && !url.pathname.startsWith("/api/") && staticDir) {
+        if (
+        request.method === "GET" &&
+        url.pathname !== "/api" &&
+        !url.pathname.startsWith("/api/") &&
+        url.pathname !== "/ws" &&
+        !url.pathname.startsWith("/ws/") &&
+        staticDir
+      ) {
         const safePath = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
         const candidate = resolve(staticDir, safePath);
         const insideStatic = candidate === staticDir || candidate.startsWith(`${staticDir}${process.platform === "win32" ? "\\" : "/"}`);
@@ -853,7 +860,14 @@ export function createApiServer({
         send(response, 200, { ball: generateBall() });
         return;
       }
-      if (request.method === "GET" && !url.pathname.startsWith("/api/") && staticDir) {
+      if (
+        request.method === "GET" &&
+        url.pathname !== "/api" &&
+        !url.pathname.startsWith("/api/") &&
+        url.pathname !== "/ws" &&
+        !url.pathname.startsWith("/ws/") &&
+        staticDir
+      ) {
         const safePath = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
         const candidate = resolve(staticDir, safePath);
         const insideStatic = candidate === staticDir || candidate.startsWith(`${staticDir}${process.platform === "win32" ? "\\" : "/"}`);
