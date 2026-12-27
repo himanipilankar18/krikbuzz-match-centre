@@ -32,8 +32,9 @@ const validTabs = new Set<MatchTab>(["live", "scorecard", "predict", "chat", "as
 
 export const Route = createFileRoute("/match")({
   validateSearch: (search: Record<string, unknown>): { tab?: MatchTab } => {
-    const tab = typeof search.tab === "string" && validTabs.has(search.tab as MatchTab)
-      ? (search.tab as MatchTab)
+    const rawTab = search["tab"];
+    const tab = typeof rawTab === "string" && validTabs.has(rawTab as MatchTab)
+      ? (rawTab as MatchTab)
       : undefined;
     return tab ? { tab } : {};
   },

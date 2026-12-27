@@ -33,7 +33,7 @@ function getProviderConfig() {
     return {
       kind: "gemini",
       apiKey: process.env.GEMINI_API_KEY,
-      model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
     };
   }
   if (process.env.GROQ_API_KEY) {
@@ -75,19 +75,37 @@ export function isAiConfigured() {
   return getProviderConfig() !== null;
 }
 
-async function callLlm({ system, user, json = false, maxTokens = 160, timeoutMs = DEFAULT_TIMEOUT_MS }) {
-  const provider = getProviderConfig();
-  if (!provider) return null;
+let lastLlmErrorLogAt = 0;
+let commentaryCooldownUntil = 0;
 
+function logLlmFailure(provider, status, detail = "", elapsedMs = 0) {
+  const now = Date.now();
+  if (now - lastLlmErrorLogAt < 30_000) return;
+  lastLlmErrorLogAt = now;
+  console.warn(`[ai] ${provider.kind} (${provider.model}) request failed: ${status}${detail ? ` — ${detail}` : ""} (${elapsedMs}ms)`);
+}
+
+function noteRateLimit(response) {
+  if (response.status !== 429) return;
+  const retryAfter = Number(response.headers.get("retry-after"));
+  const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 12_000;
+  commentaryCooldownUntil = Date.now() + Math.min(waitMs, 60_000);
+}
+
+async function callLlmOnce(provider, { system, user, json = false, maxTokens = 160, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+  const started = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     if (provider.kind === "gemini") {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(provider.model)}:generateContent?key=${encodeURIComponent(provider.apiKey)}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(provider.model)}:generateContent`;
       const response = await fetch(url, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": provider.apiKey,
+        },
         signal: controller.signal,
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: system }] },
@@ -99,9 +117,13 @@ async function callLlm({ system, user, json = false, maxTokens = 160, timeoutMs 
           },
         }),
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        noteRateLimit(response);
+        logLlmFailure(provider, `HTTP ${response.status}`, "Check GEMINI_API_KEY and GEMINI_MODEL in .env", Date.now() - started);
+        return { text: null, retryable: response.status === 429 };
+      }
       const data = await response.json();
-      return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+      return { text: data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null, retryable: false };
     }
 
     const response = await fetch(provider.baseUrl, {
@@ -122,14 +144,35 @@ async function callLlm({ system, user, json = false, maxTokens = 160, timeoutMs 
         ],
       }),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      noteRateLimit(response);
+      logLlmFailure(provider, `HTTP ${response.status}`, "", Date.now() - started);
+      return { text: null, retryable: response.status === 429 };
+    }
     const data = await response.json();
-    return data?.choices?.[0]?.message?.content?.trim() || null;
-  } catch {
-    return null;
+    return { text: data?.choices?.[0]?.message?.content?.trim() || null, retryable: false };
+  } catch (error) {
+    logLlmFailure(provider, error?.name || "error", error?.message || "request failed", Date.now() - started);
+    const aborted = error?.name === "AbortError" || error?.name === "TimeoutError";
+    return { text: null, retryable: aborted };
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function callLlm(options) {
+  const provider = getProviderConfig();
+  if (!provider) return null;
+
+  const first = await callLlmOnce(provider, options);
+  if (first.text) return first.text;
+  if (!first.retryable || provider.kind !== "gemini") return null;
+
+  const fallback = process.env.GEMINI_MODEL_FALLBACK?.trim();
+  if (!fallback) return null;
+
+  const second = await callLlmOnce({ ...provider, model: fallback }, options);
+  return second.text;
 }
 
 function parseJsonSafe(raw) {
@@ -165,8 +208,10 @@ export async function moderateChatMessage(text) {
     user: `Message: ${JSON.stringify(text)}`,
     json: true,
     maxTokens: 60,
-    timeoutMs: 3500,
+    timeoutMs: 6000,
   });
+
+  if (!raw) return { allowed: true };
 
   const parsed = parseJsonSafe(raw);
   if (parsed && parsed.allowed === false) {
@@ -177,6 +222,7 @@ export async function moderateChatMessage(text) {
 
 export async function generateBallCommentary(ball) {
   if (!isAiConfigured()) return null;
+  if (Date.now() < commentaryCooldownUntil) return null;
 
   const ballData = {
     innings: ball.innings,
@@ -201,7 +247,7 @@ export async function generateBallCommentary(ball) {
     user: JSON.stringify(ballData),
     json: false,
     maxTokens: 60,
-    timeoutMs: 4000,
+    timeoutMs: 30000,
   });
 
   if (!text) return null;
@@ -364,7 +410,7 @@ export async function answerMatchQuestion(question, match) {
     user: `Match Data:\n${JSON.stringify(context)}\n\nQuestion: ${question}`,
     json: true,
     maxTokens: 160,
-    timeoutMs: 6000,
+    timeoutMs: 12000,
   });
 
   const parsed = parseJsonSafe(raw);
@@ -403,7 +449,7 @@ export async function generateInningsHighlights(match, scoreboard, result) {
     user: JSON.stringify(summaryData),
     json: true,
     maxTokens: 140,
-    timeoutMs: 5000,
+    timeoutMs: 15000,
   });
 
   const parsed = parseJsonSafe(raw);
@@ -470,7 +516,7 @@ export async function generateMatchCatchupSummary(match) {
       user: JSON.stringify(context),
       json: true,
       maxTokens: 180,
-      timeoutMs: 5000,
+      timeoutMs: 15000,
     });
     const parsed = parseJsonSafe(raw);
     if (parsed && typeof parsed.summary === "string" && Array.isArray(parsed.bullets) && parsed.bullets.length > 0) {

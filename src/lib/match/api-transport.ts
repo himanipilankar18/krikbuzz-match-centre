@@ -9,7 +9,7 @@ import type {
   PredictionBucket,
 } from "./types";
 
-const apiBase = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
+const apiBase = (import.meta.env["VITE_API_BASE_URL"] ?? "").replace(/\/$/, "");
 const tokenKey = "krikbuzz.auth.token";
 const userKey = "krikbuzz.auth.user";
 const eventTypes = new Set([
@@ -134,8 +134,8 @@ export class ApiMatchTransport implements MatchTransport {
   }
 
   private openSocket(): Promise<void> {
-    const socketUrl = import.meta.env.VITE_WS_BASE_URL
-      ? new URL(import.meta.env.VITE_WS_BASE_URL)
+    const socketUrl = import.meta.env["VITE_WS_BASE_URL"]
+      ? new URL(import.meta.env["VITE_WS_BASE_URL"])
       : new URL("/ws", window.location.href);
     socketUrl.protocol = socketUrl.protocol === "https:" || socketUrl.protocol === "wss:" ? "wss:" : "ws:";
     socketUrl.searchParams.set("matchId", "demo");

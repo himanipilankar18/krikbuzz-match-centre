@@ -17,7 +17,7 @@ import type {
   Scoreboard,
 } from "./types";
 
-const matchTransport: MatchTransport = import.meta.env.VITE_MATCH_TRANSPORT === "mock" ? mockTransport : apiMatchTransport;
+const matchTransport: MatchTransport = import.meta.env["VITE_MATCH_TRANSPORT"] === "mock" ? mockTransport : apiMatchTransport;
 export type MatchTab = "live" | "scorecard" | "predict" | "chat" | "ask";
 
 export interface PredictionState {
@@ -231,6 +231,9 @@ export const useMatchStore = create<MatchStore>((set, get) => {
         }
         const ready: MatchEvent[] = [];
         let nextSeq = get().lastSeq + 1;
+        if (matchTransport.eventSequenceMode === "balls" && get().lastSeq === 0 && pendingEvents.size > 0 && !pendingEvents.has(nextSeq)) {
+          nextSeq = Math.min(...pendingEvents.keys());
+        }
         while (pendingEvents.has(nextSeq)) {
           const event = pendingEvents.get(nextSeq);
           pendingEvents.delete(nextSeq);
